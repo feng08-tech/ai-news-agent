@@ -38,6 +38,7 @@ else:
 api_url = f"https://{domain}/rest/v1/history" if not domain.startswith("http") else f"{domain}/rest/v1/history"
 supabase_key = str(st.secrets.get("SUPABASE_KEY", "")).strip()
 deepseek_key = str(st.secrets.get("DEEPSEEK_API_KEY", "")).strip()
+wecom_webhook = str(st.secrets.get("WECOM_WEBHOOK", "")).strip() # 🚀 企业微信 Webhook
 
 HEADERS = {
     "apikey": supabase_key,
@@ -50,6 +51,27 @@ st.title("🌍 全球政军情报指挥中心")
 st.write("后台每日自动抓取、AI 研判并写入云端；支持读取展示、历史搜索与全球媒体实时检索。")
 
 with st.sidebar:
+    st.divider()
+    st.header("📱 微信预警系统")
+    if st.button("🔔 测试推送到企业微信", use_container_width=True):
+        if not wecom_webhook:
+            st.error("未配置 WECOM_WEBHOOK")
+        else:
+            try:
+                payload = {
+                    "msgtype": "markdown",
+                    "markdown": {
+                        "content": "### 🔔 情报系统测试\n> 企业微信推送通道已成功打通！你的情报预警系统已就绪。"
+                    }
+                }
+                res = requests.post(wecom_webhook, json=payload, timeout=10)
+                if res.status_code == 200 and res.json().get("errcode") == 0:
+                    st.success("测试消息已发送！请查看企业微信。")
+                else:
+                    st.error(f"发送失败: {res.text}")
+            except Exception as e:
+                st.error(f"网络错误: {e}")
+
     st.divider()
     if st.button("🚪 退出登录", use_container_width=True):
         st.session_state.logged_in = False
@@ -70,179 +92,139 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
     )
     return resp.choices[0].message.content
 
-# 🚀 新增：AI 情绪倾向批量分析
+# 🚀 发送企业微信消息
+def send_to_wecom(title_zh, title_en, url):
+    if not wecom_webhook:
+        return "未配置企业微信 Webhook"
+    try:
+        content = f"### 🚨 外媒快讯\n> **中文：** {title_zh}\n> **英文：** {title_en}\n\n[点击阅读原文]({url})"
+        payload = {"msgtype": "markdown", "markdown": {"content": content}}
+        res = requests.post(wecom_webhook, json=payload, timeout=10)
+        if res.status_code == 200 and res.json().get("errcode") == 0:
+            return "success"
+        return "fail"
+    except Exception:
+        return "fail"
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def analyze_sentiment(titles_tuple):
     if not deepseek_key or not titles_tuple:
         return ["中立"] * len(titles_tuple)
-    
-    prompt = "请分析以下英文新闻标题所代表的事件情绪倾向（针对该主体的影响是积极、消极、还是中立）。\n"
-    prompt += "请严格按行返回分类结果，每行只能是一个词：积极、消极 或 中立。不要包含任何序号或解释。\n\n"
-    for t in titles_tuple:
-        prompt += f"{t}\n"
-        
+    prompt = "请分析以下英文新闻标题的情绪倾向（积极、消极、中立）。严格按行返回，只输出这三个词之一。\n\n"
+    for t in titles_tuple: prompt += f"{t}\n"
     try:
         client = OpenAI(api_key=deepseek_key, base_url="https://api.deepseek.com")
         resp = client.chat.completions.create(
             model="deepseek-chat",
-            messages=[{"role": "system", "content": "你是一名金融与地缘政治分析师。"}, {"role": "user", "content": prompt}],
+            messages=[{"role": "system", "content": "你是一名金融分析师。"}, {"role": "user", "content": prompt}],
             temperature=0.1
         )
-        result_text = resp.choices[0].message.content.strip()
-        sentiments = [line.strip() for line in result_text.split('\n') if line.strip()]
-        
-        # 清洗和校验
-        valid_sentiments = []
+        sentiments = [line.strip() for line in resp.choices[0].message.content.strip().split('\n') if line.strip()]
+        valid = []
         for s in sentiments:
-            if "积极" in s: valid_sentiments.append("积极")
-            elif "消极" in s: valid_sentiments.append("消极")
-            else: valid_sentiments.append("中立")
-            
-        if len(valid_sentiments) == len(titles_tuple):
-            return valid_sentiments
-        return ["中立"] * len(titles_tuple)
-    except Exception:
-        return ["中立"] * len(titles_tuple)
+            if "积极" in s: valid.append("积极")
+            elif "消极" in s: valid.append("消极")
+            else: valid.append("中立")
+        return valid if len(valid) == len(titles_tuple) else ["中立"] * len(titles_tuple)
+    except: return ["中立"] * len(titles_tuple)
 
 def fetch_and_summarize(url: str):
     try:
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        headers = {"User-Agent": "Mozilla/5.0"}
         response = requests.get(url, headers=headers, timeout=15)
-        response.raise_for_status()
         text = trafilatura.extract(response.text)
-        if not text or len(text) < 100:
-            return None
-        return text[:6000] 
-    except Exception:
-        return None
+        return text[:6000] if text and len(text) > 100 else None
+    except: return None
 
 def save_to_supabase(topic: str, original_time: str, summary: str, url: str):
     try:
         check_res = requests.get(f"{api_url}?select=topic&limit=100", headers=HEADERS)
         if check_res.status_code == 200:
             existing_topics = [item['topic'] for item in check_res.json()]
-            if topic in existing_topics:
-                return "exists"
-    except:
-        pass
+            if topic in existing_topics: return "exists"
+    except: pass
         
     current_time = datetime.now().strftime("%Y-%m-%d %H:%M")
-    final_topic = f"[快讯] {topic}"
-    
     payload = {
-        "topic": final_topic,
+        "topic": f"[快讯] {topic}",
         "time": current_time,
         "summary": f"**外媒发布时间：** {original_time}\n\n{summary}\n\n🔗 **原文链接:** {url}" if summary else f"**外媒发布时间：** {original_time}\n\n🔗 **原文链接:** {url}"
     }
-    
     try:
         res = requests.post(api_url, headers=HEADERS, json=payload)
-        if res.status_code in [200, 201]:
-            return "success"
-        else:
-            return f"error: {res.text}"
-    except Exception as e:
-        return f"error: {e}"
+        return "success" if res.status_code in [200, 201] else f"error: {res.text}"
+    except Exception as e: return f"error: {e}"
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def translate_titles(titles_tuple):
-    if not deepseek_key or not titles_tuple:
-        return list(titles_tuple)
-    prompt = "请将以下英文新闻标题翻译成中文。请严格按行返回翻译结果，不要包含任何序号或解释，只输出纯文本。\n\n"
-    for t in titles_tuple:
-        prompt += f"{t}\n"
+    if not deepseek_key or not titles_tuple: return list(titles_tuple)
+    prompt = "请将以下英文新闻标题翻译成中文。严格按行返回翻译结果，只输出纯文本。\n\n"
+    for t in titles_tuple: prompt += f"{t}\n"
     try:
         client = OpenAI(api_key=deepseek_key, base_url="https://api.deepseek.com")
         resp = client.chat.completions.create(
             model="deepseek-chat",
-            messages=[{"role": "system", "content": "你是一名专业的国际新闻翻译。"}, {"role": "user", "content": prompt}],
+            messages=[{"role": "system", "content": "你是一名专业的翻译。"}, {"role": "user", "content": prompt}],
             temperature=0.1
         )
         translated = [line.strip() for line in resp.choices[0].message.content.strip().split('\n') if line.strip()]
-        if len(translated) == len(titles_tuple):
-            return translated
-        return list(titles_tuple)
-    except Exception:
-        return list(titles_tuple)
+        return translated if len(translated) == len(titles_tuple) else list(titles_tuple)
+    except: return list(titles_tuple)
 
 def fetch_google_news(keyword: str, max_records: int = 20):
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(keyword)}&hl=en-US&gl=US&ceid=US:en"
-    headers = {"User-Agent": "Mozilla/5.0"}
     try:
-        res = requests.get(url, headers=headers, timeout=15)
-        res.raise_for_status()
+        res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
         root = ET.fromstring(res.content)
         articles = []
         for item in root.findall(".//item"):
-            title = item.findtext("title")
-            link = item.findtext("link")
             pub_date = item.findtext("pubDate")
-            try:
-                dt = datetime.strptime(pub_date, "%a, %d %b %Y %H:%M:%S %Z")
-                formatted_time = dt.strftime("%Y-%m-%d %H:%M")
-            except:
-                formatted_time = pub_date
-            articles.append({"title": title, "url": link, "seendate": formatted_time, "sourcecountry": "Global"})
+            try: formatted_time = datetime.strptime(pub_date, "%a, %d %b %Y %H:%M:%S %Z").strftime("%Y-%m-%d %H:%M")
+            except: formatted_time = pub_date
+            articles.append({"title": item.findtext("title"), "url": item.findtext("link"), "seendate": formatted_time})
         return articles[:max_records]
-    except Exception as e:
-        return {"error": f"Google News 请求失败: {e}"}
+    except Exception as e: return {"error": f"请求失败: {e}"}
 
-# 🚀 全新升级的渲染函数：带数据看板与图表
 def render_news_cards(result, tab_prefix=""):
     if isinstance(result, dict) and "error" in result:
-        st.error(result["error"])
-        return
+        st.error(result["error"]); return
     if not result:
-        st.info("没有找到相关新闻。")
-        return
+        st.info("没有找到相关新闻。"); return
         
     st.success(f"共获取到 {len(result)} 条最新报道！")
-    
     raw_titles = [art.get("title", "") for art in result]
-    
-    # 1. 翻译标题
-    with st.spinner("AI 正在为您翻译中文标题..."):
+    with st.spinner("AI 翻译中..."):
         translated_titles = translate_titles(tuple(raw_titles))
         
-    # 2. 🚀 生成可视化图表区
+    # 情绪看板
     with st.container(border=True):
         col_chart_title, col_chart_btn = st.columns([3, 1])
-        with col_chart_title:
-            st.markdown("### 📊 媒体情绪倾向趋势分析")
+        with col_chart_title: st.markdown("### 📊 媒体情绪倾向趋势分析")
         with col_chart_btn:
             if st.button("🧠 生成情绪看板", key=f"sentiment_{tab_prefix}", use_container_width=True):
-                with st.spinner("DeepSeek 正在深度扫描所有新闻的情绪..."):
+                with st.spinner("AI 扫描中..."):
                     st.session_state[f"sentiments_{tab_prefix}"] = analyze_sentiment(tuple(raw_titles))
         
         if f"sentiments_{tab_prefix}" in st.session_state:
             sentiments = st.session_state[f"sentiments_{tab_prefix}"]
-            df_chart = pd.DataFrame({"情绪": sentiments, "数量": 1})
-            df_chart = df_chart.groupby("情绪").count().reset_index()
-            
-            # 绘制 Altair 柱状图
+            df_chart = pd.DataFrame({"情绪": sentiments, "数量": 1}).groupby("情绪").count().reset_index()
             chart = alt.Chart(df_chart).mark_bar().encode(
                 x=alt.X('情绪', sort=['积极', '中立', '消极'], axis=alt.Axis(labelAngle=0)),
                 y='数量',
                 color=alt.Color('情绪', scale=alt.Scale(domain=['积极', '中立', '消极'], range=['#28a745', '#ffc107', '#dc3545'])),
             ).properties(height=250)
-            
-            # 绘制饼图
             pie = alt.Chart(df_chart).mark_arc(innerRadius=50).encode(
                 theta='数量',
                 color=alt.Color('情绪', scale=alt.Scale(domain=['积极', '中立', '消极'], range=['#28a745', '#ffc107', '#dc3545'])),
             ).properties(height=250)
-            
-            col1, col2 = st.columns([1, 1])
-            with col1:
-                st.altair_chart(chart, use_container_width=True)
-            with col2:
-                st.altair_chart(pie, use_container_width=True)
+            c1, c2 = st.columns(2)
+            c1.altair_chart(chart, use_container_width=True)
+            c2.altair_chart(pie, use_container_width=True)
         else:
-            st.info("点击右侧按钮，让 AI 为你分析这批新闻的宏观情绪（利好/利空）。")
+            st.info("点击右侧按钮生成情绪看板。")
 
     st.divider()
 
-    # 3. 新闻卡片列表
     for i, art in enumerate(result):
         title_zh = translated_titles[i] if i < len(translated_titles) else "翻译失败"
         title_en = art.get("title", "无标题")
@@ -252,19 +234,17 @@ def render_news_cards(result, tab_prefix=""):
         with st.expander(f"🕒 {time_str} | {title_zh}"):
             st.write(f"**英文原标：** {title_en}")
             
-            col1, col2, col3 = st.columns([1, 1, 1])
-            with col1:
-                st.link_button("🔗 阅读原文", url, use_container_width=True)
+            col1, col2, col3, col4 = st.columns([1, 1, 1, 1])
+            with col1: st.link_button("🔗 阅读原文", url, use_container_width=True)
             
             with col2:
                 btn_key_full = f"full_{tab_prefix}_{i}_{hash(url)}"
                 if f"summarized_{btn_key_full}" not in st.session_state:
                     if st.button("📄 全文总结", key=btn_key_full, use_container_width=True):
-                        with st.spinner("正在阅读并总结..."):
-                            raw_text = fetch_and_summarize(url)
-                            if raw_text:
-                                prompt = f"请阅读以下外媒新闻正文，并用中文写一段300字左右的摘要。\n\n正文：\n{raw_text}"
-                                st.session_state[f"summarized_{btn_key_full}"] = analyze_text(prompt)
+                        with st.spinner("总结中..."):
+                            raw = fetch_and_summarize(url)
+                            if raw:
+                                st.session_state[f"summarized_{btn_key_full}"] = analyze_text(f"请阅读并总结核心事实：\n{raw}")
                             else:
                                 st.session_state[f"summarized_{btn_key_full}"] = "⚠️ 无法提取正文。"
             
@@ -272,17 +252,21 @@ def render_news_cards(result, tab_prefix=""):
                 btn_key_save = f"save_{tab_prefix}_{i}_{hash(url)}"
                 if st.button("📥 存入情报库", key=btn_key_save, use_container_width=True):
                     saved_summary = st.session_state.get(f"summarized_{btn_key_full}", "")
-                    topic_to_save = f"{title_zh} | {title_en}"
-                    with st.spinner("正在写入云端数据库..."):
-                        save_res = save_to_supabase(topic_to_save, time_str, saved_summary, url)
+                    with st.spinner("写入中..."):
+                        save_res = save_to_supabase(f"{title_zh} | {title_en}", time_str, saved_summary, url)
                         if save_res == "success":
-                            st.success("✅ 已成功存入！")
-                            time.sleep(1)
-                            st.rerun()
-                        elif save_res == "exists":
-                            st.warning("⚠️ 这条新闻已经在情报库里了。")
-                        else:
-                            st.error(f"❌ 存入失败: {save_res}")
+                            st.success("✅ 已存入情报库！"); time.sleep(1); st.rerun()
+                        elif save_res == "exists": st.warning("⚠️ 已在库中。")
+                        else: st.error(f"❌ 失败: {save_res}")
+            
+            with col4:
+                btn_key_push = f"push_{tab_prefix}_{i}_{hash(url)}"
+                if st.button("📱 推送到微信", key=btn_key_push, use_container_width=True):
+                    with st.spinner("发送中..."):
+                        push_res = send_to_wecom(title_zh, title_en, url)
+                        if push_res == "success": st.success("✅ 已推送到企业微信！")
+                        elif push_res == "未配置企业微信 Webhook": st.error("❌ 请先在 Secrets 配置 WECOM_WEBHOOK。")
+                        else: st.error("❌ 推送失败，请检查网络或配置。")
 
             if f"summarized_{btn_key_full}" in st.session_state:
                 st.info(st.session_state[f"summarized_{btn_key_full}"])
@@ -291,28 +275,22 @@ def render_news_cards(result, tab_prefix=""):
 with st.sidebar:
     st.header("🔍 手动搜索（历史库）")
     keyword = st.text_input("输入历史库关键词", placeholder="例如：台海、俄乌")
-    search_limit = st.slider("最多显示条数", 5, 50, 20)
     st.divider()
-
     st.header("☁️ 历史情报库")
     history_data = []
     try:
         res = requests.get(f"{api_url}?select=*&order=time.desc", headers=HEADERS, timeout=10)
-        if res.status_code == 200:
-            history_data = res.json()
-    except Exception as e:
-        st.error(f"网络错误: {e}")
+        if res.status_code == 200: history_data = res.json()
+    except Exception as e: st.error(f"网络错误: {e}")
 
-    if not history_data:
-        st.info("暂无历史记录。")
+    if not history_data: st.info("暂无历史记录。")
     else:
         for item in history_data:
             topic_str = str(item.get('topic', '无标题'))
             short_title = topic_str[:20] + "..." if len(topic_str) > 20 else topic_str
-            with st.expander(f"🕒 {item.get('time', '未知时间')} | {short_title}"):
+            with st.expander(f"🕒 {item.get('time', '未知')} | {short_title}"):
                 st.markdown(f"**完整标题:** {topic_str}")
-                text_preview = item.get("summary") or item.get("content") or "无内容"
-                st.markdown(str(text_preview)[:500] + "...")
+                st.markdown(str(item.get("summary") or "无内容")[:500] + "...")
                 if st.button("🗑️ 删除", key=f"del_{item.get('id')}"):
                     requests.delete(f"{api_url}?id=eq.{item.get('id')}", headers=HEADERS)
                     st.rerun()
@@ -322,82 +300,60 @@ tab1, tab2, tab3 = st.tabs(["📊 情报指挥中心", "🎯 重点追踪 (你�
 
 with tab1:
     if history_data:
-        col1, col2, col3 = st.columns(3)
-        col1.metric("云端情报总数", f"{len(history_data)} 份")
-        col2.metric("最新研判时间", history_data[0].get('time', '未知'))
-        col3.metric("系统状态", "🟢 实时更新中")
-        st.divider()
-
+        c1, c2, c3 = st.columns(3)
+        c1.metric("情报总数", f"{len(history_data)} 份")
+        c2.metric("最新时间", history_data[0].get('time', '未知'))
+        c3.metric("系统状态", "🟢 实时更新中")
+    
     if keyword:
-        kw = keyword.strip().lower()
-        matched = [item for item in history_data if kw in str(item.get("topic") or "").lower() or kw in str(item.get("summary") or "").lower()][:search_limit]
-        st.subheader(f"🔍 历史库搜索结果：{keyword}（{len(matched)} 条）")
+        matched = [item for item in history_data if keyword.lower() in str(item.get("topic") or "").lower() or keyword.lower() in str(item.get("summary") or "").lower()]
         for item in matched:
-            item_id = item.get("id")
-            full_text = str(item.get("summary") or item.get("topic") or "")
             with st.container(border=True):
-                st.subheader(f"📌 {item.get('topic', '无标题')}")
-                st.caption(f"时间：{item.get('time', '未知')}")
-                st.markdown(full_text[:1000])
+                st.subheader(f"📌 {item.get('topic')}")
+                st.markdown(str(item.get('summary'))[:1000])
     else:
         if history_data:
-            tab_internal, tab_flash = st.tabs(["📄 每日深度内参", "⚡ 外媒快讯 (手动存入)"])
-            with tab_internal:
-                internal_news = [item for item in history_data if not str(item.get('topic', '')).startswith("[快讯]")]
-                if internal_news:
+            tab_in, tab_fl = st.tabs(["📄 每日内参", "⚡ 外媒快讯"])
+            with tab_in:
+                internals = [i for i in history_data if not str(i.get('topic')).startswith("[快讯]")]
+                if internals:
+                    with st.container(border=True): st.markdown(str(internals[0].get("summary")))
+            with tab_fl:
+                flashes = [i for i in history_data if str(i.get('topic')).startswith("[快讯]")]
+                for item in flashes:
                     with st.container(border=True):
-                        st.subheader(f"📌 最新深度内参：{internal_news[0].get('topic')}")
-                        st.markdown(str(internal_news[0].get("summary", "")))
-            with tab_flash:
-                flash_news = [item for item in history_data if str(item.get('topic', '')).startswith("[快讯]")]
-                if flash_news:
-                    for item in flash_news:
-                        with st.container(border=True):
-                            st.subheader(f"⚡ {item.get('topic').replace('[快讯] ', '')}")
-                            st.markdown(str(item.get('summary', ''))[:1500])
+                        st.subheader(f"⚡ {item.get('topic').replace('[快讯] ', '')}")
+                        st.markdown(str(item.get('summary'))[:1500])
 
 with tab2:
     st.subheader("🎯 重点人物与议题追踪")
     targets = {
-        "🇺🇸 美国总统(特朗普)": "\"Donald Trump\" OR \"President Trump\" OR \"White House\"",
+        "🇺🇸 特朗普": "\"Donald Trump\" OR \"President Trump\" OR \"White House\"",
         "🇷🇺 普京": "\"Vladimir Putin\" OR \"President Putin\" OR Kremlin",
         "🇺🇸 黄仁勋": "\"Jensen Huang\" OR \"Nvidia CEO\"",
         "🚀 马斯克": "\"Elon Musk\" OR Tesla OR SpaceX",
-        "🇪🇺 欧盟动态": "(EU OR \"European Union\") AND (policy OR summit OR regulation OR economy)",
-        "💻 AI算力与芯片": "\"AI computing\" OR \"AI chips\" OR semiconductor OR \"data center\" OR \"artificial intelligence\"",
-        "📈 全球经济动态": "economy OR inflation OR \"interest rate\" OR GDP OR \"global trade\" OR recession OR \"financial market\""
+        "🇪🇺 欧盟动态": "(EU OR \"European Union\") AND (policy OR summit OR regulation)",
+        "💻 AI算力": "\"AI computing\" OR \"AI chips\" OR semiconductor OR \"artificial intelligence\"",
+        "📈 全球经济": "economy OR inflation OR \"interest rate\" OR GDP OR recession"
     }
-
     for title, query in targets.items():
         with st.container(border=True):
-            col_title, col_btn = st.columns([3, 1])
-            with col_title: st.subheader(title)
-            with col_btn:
-                btn_clicked = st.button("🔄 获取最新情报", key=f"btn_{title}", use_container_width=True)
-            
-            if btn_clicked:
-                with st.spinner(f"正在获取 {title} 的最新情报..."):
-                    res = fetch_google_news(query, 15)
-                    st.session_state[f"track_{title}"] = res
-                    # 每次重新抓取时，清空之前的情绪分析缓存
-                    if f"sentiments_{title}" in st.session_state:
-                        del st.session_state[f"sentiments_{title}"]
-            
+            c_title, c_btn = st.columns([3, 1])
+            with c_title: st.subheader(title)
+            with c_btn:
+                if st.button("🔄 获取最新情报", key=f"btn_{title}", use_container_width=True):
+                    with st.spinner(f"抓取中..."):
+                        st.session_state[f"track_{title}"] = fetch_google_news(query, 15)
+                        if f"sentiments_{title}" in st.session_state: del st.session_state[f"sentiments_{title}"]
             if f"track_{title}" in st.session_state:
                 render_news_cards(st.session_state[f"track_{title}"], tab_prefix=title)
 
 with tab3:
     st.subheader("🌐 全球媒体实时检索")
-    col1, col2 = st.columns([3, 1])
-    with col1: gdelt_keyword = st.text_input("🔍 新闻关键词", "AI OR technology")
-    with col2: search_source = st.selectbox("🌐 数据源", ["Google News (推荐)", "GDELT"])
-
+    gdelt_keyword = st.text_input("🔍 新闻关键词", "AI OR technology")
     if st.button("🚀 开始抓取", type="primary", use_container_width=True):
-        with st.spinner("正在请求数据..."):
-            result = fetch_google_news(gdelt_keyword, 20)
-            st.session_state["search_data"] = result
-            if "sentiments_search" in st.session_state:
-                del st.session_state["sentiments_search"]
-            
+        with st.spinner("请求中..."):
+            st.session_state["search_data"] = fetch_google_news(gdelt_keyword, 20)
+            if "sentiments_search" in st.session_state: del st.session_state["sentiments_search"]
     if "search_data" in st.session_state:
         render_news_cards(st.session_state["search_data"], tab_prefix="search")
