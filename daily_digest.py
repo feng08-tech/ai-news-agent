@@ -19,18 +19,21 @@ LLM_API_KEY = os.getenv("LLM_API_KEY") or os.getenv("ANTHROPIC_API_KEY")
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.deepseek.com")
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY")
+# 🚀 新增：读取企业微信 Webhook
+WECOM_WEBHOOK = os.getenv("WECOM_WEBHOOK")
 
 missing = []
 if not LLM_API_KEY: missing.append("LLM_API_KEY")
 if not SUPABASE_URL: missing.append("SUPABASE_URL")
 if not SUPABASE_KEY: missing.append("SUPABASE_KEY")
+# 虽然没配置 Webhook 也能跑，但建议一起配上
 
 if missing:
     raise SystemExit(f"缺少环境变量：{', '.join(missing)}")
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
-# ================= 2. 全球无死角信源矩阵（新增 AI/芯片/算力） =================
+# ================= 2. 全球无死角信源矩阵 =================
 feeds = {
     # --- 🧠 AI、芯片与算力霸权 ---
     "GoogleNews AI地缘与军事化": "https://news.google.com/rss/search?q=AI+geopolitics+OR+military+AI+OR+AI+compute+sovereignty&hl=en-US&gl=US&ceid=US:en",
@@ -182,7 +185,7 @@ def fetch_all_news() -> str:
                 pass
     return all_news_text
 
-# ================= 4. 终极全球视野 Prompt（新增 AI 与算力板块） =================
+# ================= 4. 终极全球视野 Prompt =================
 def generate_ai_summary(news_text: str) -> str:
     client = OpenAI(api_key=LLM_API_KEY, base_url=LLM_BASE_URL, timeout=180.0)
     prompt = f"""你是一位顶级地缘政治智库的首席分析师。请根据以下全球最新素材，撰写一份极其详尽、具有战略纵深的《全球军政与经济深度内参》。
@@ -246,6 +249,29 @@ def main():
     }).execute()
 
     print("完成，已写入 history 表。")
+
+    # 🚀 新增：推送到企业微信
+    if WECOM_WEBHOOK:
+        print("正在推送内参到企业微信...")
+        try:
+            # 企业微信单条消息长度有限制，截取前 1500 字作为预览
+            preview_text = summary[:1500] + "\n\n...(由于字数限制已截断，请前往网页端查看完整版)" if len(summary) > 1500 else summary
+            
+            payload = {
+                "msgtype": "markdown",
+                "markdown": {
+                    "content": f"### 📅 {now_time} 全球军政内参已更新\n\n{preview_text}"
+                }
+            }
+            res = requests.post(WECOM_WEBHOOK, json=payload, timeout=10)
+            if res.status_code == 200 and res.json().get("errcode") == 0:
+                print("✅ 企业微信推送成功！")
+            else:
+                print(f"❌ 企业微信推送失败: {res.text}")
+        except Exception as e:
+            print(f"❌ 推送发生异常: {e}")
+    else:
+        print("⚠️ 未配置 WECOM_WEBHOOK，跳过微信推送。")
 
 if __name__ == "__main__":
     main()
