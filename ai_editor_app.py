@@ -6,6 +6,7 @@ import requests
 import time
 import xml.etree.ElementTree as ET
 import urllib.parse
+import trafilatura
 from datetime import datetime
 from openai import OpenAI
 
@@ -66,27 +67,46 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
     )
     return resp.choices[0].message.content
 
+# 🚀 新增：正文抓取与摘要功能
+def fetch_and_summarize(url: str):
+    try:
+        # 1. 伪装成浏览器抓取网页
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"}
+        response = requests.get(url, headers=headers, timeout=15)
+        response.raise_for_status()
+        
+        # 2. 用 trafilatura 提取干净正文
+        text = trafilatura.extract(response.text)
+        
+        if not text or len(text) < 100:
+            return "⚠️ 无法提取该网页的正文，可能被反爬限制，请点击上方链接阅读原文。"
+            
+        # 3. 如果正文太长，截取前 6000 个字符（大约能覆盖核心内容），避免超 Token
+        text_to_analyze = text[:6000] 
+        
+        # 4. 让 AI 总结
+        prompt = f"请阅读以下外媒新闻正文，并用中文写一段300字左右的摘要，提取核心事实、数据及影响。\n\n正文：\n{text_to_analyze}"
+        summary = analyze_text(prompt, focus="提取核心事实并总结")
+        return summary
+        
+    except Exception as e:
+        return f"⚠️ 抓取失败：{str(e)}。请点击链接直接阅读原文。"
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def translate_titles(titles_tuple):
     if not deepseek_key or not titles_tuple:
         return list(titles_tuple)
-    
     prompt = "请将以下英文新闻标题翻译成中文，保持新闻简报的专业客观风格。请严格按行返回翻译结果，不要包含任何序号、解释或额外空行，只输出翻译后的纯文本。\n\n"
     for t in titles_tuple:
         prompt += f"{t}\n"
-        
     try:
         client = OpenAI(api_key=deepseek_key, base_url="https://api.deepseek.com")
         resp = client.chat.completions.create(
             model="deepseek-chat",
-            messages=[
-                {"role": "system", "content": "你是一名专业的国际新闻翻译。"},
-                {"role": "user", "content": prompt}
-            ],
+            messages=[{"role": "system", "content": "你是一名专业的国际新闻翻译。"}, {"role": "user", "content": prompt}],
             temperature=0.1
         )
-        result_text = resp.choices[0].message.content.strip()
-        translated = [line.strip() for line in result_text.split('\n') if line.strip()]
+        translated = [line.strip() for line in resp.choices[0].message.content.strip().split('\n') if line.strip()]
         if len(translated) == len(titles_tuple):
             return translated
         return list(titles_tuple)
@@ -100,25 +120,17 @@ def fetch_google_news(keyword: str, max_records: int = 20):
         res = requests.get(url, headers=headers, timeout=15)
         res.raise_for_status()
         root = ET.fromstring(res.content)
-        
         articles = []
         for item in root.findall(".//item"):
             title = item.findtext("title")
             link = item.findtext("link")
             pub_date = item.findtext("pubDate")
-            
             try:
                 dt = datetime.strptime(pub_date, "%a, %d %b %Y %H:%M:%S %Z")
                 formatted_time = dt.strftime("%Y-%m-%d %H:%M")
             except:
                 formatted_time = pub_date
-                
-            articles.append({
-                "title": title,
-                "url": link,
-                "seendate": formatted_time,
-                "sourcecountry": "Global"
-            })
+            articles.append({"title": title, "url": link, "seendate": formatted_time, "sourcecountry": "Global"})
         return articles[:max_records]
     except Exception as e:
         return {"error": f"Google News 请求失败: {e}"}
@@ -130,10 +142,8 @@ def fetch_gdelt_news(keyword: str, country_code: str = "", max_records: int = 20
     params = {"query": query, "mode": "artlist", "format": "json", "maxrecords": str(max_records), "sort": "datedesc"}
     try:
         response = requests.get(url, params=params, timeout=(10, 60))
-        if response.status_code == 429:
-            return {"error": "❌ GDELT 接口繁忙（429），请切换 Google News。"}
-        if not response.text.strip().startswith("{"):
-            return {"error": "❌ GDELT 返回非 JSON 数据，被限流。"}
+        if response.status_code == 429: return {"error": "❌ GDELT 接口繁忙（429），请切换 Google News。"}
+        if not response.text.strip().startswith("{"): return {"error": "❌ GDELT 返回非 JSON 数据，被限流。"}
         data = response.json()
         if not isinstance(data, dict) or "articles" not in data: return []
         return data["articles"]
@@ -162,11 +172,24 @@ def render_news_cards(result, tab_prefix=""):
         
         with st.expander(f"🕒 {time_str} | {title_zh}"):
             st.write(f"**英文原标：** {title_en}")
-            st.link_button("🔗 点击阅读外媒原网页", url)
+            
+            # 按钮排布
+            col1, col2 = st.columns([1, 1])
+            with col1:
+                st.link_button("🔗 点击阅读外媒原网页", url, use_container_width=True)
+            with col2:
+                # 🚀 新增：一键全文总结按钮
+                btn_key_full = f"full_{tab_prefix}_{i}_{hash(url)}"
+                if st.button("📄 抓取全文并AI总结", key=btn_key_full, use_container_width=True):
+                    with st.spinner("正在突破网页防线，阅读并总结正文..."):
+                        summary = fetch_and_summarize(url)
+                        st.info(summary)
+            
             st.divider()
             
-            btn_key = f"analyze_news_{tab_prefix}_{i}_{hash(url)}"
-            if st.button("🤖 让 AI 推测此新闻的背景与影响", key=btn_key):
+            # 原有的基于标题的背景分析
+            btn_key_analyze = f"analyze_{tab_prefix}_{i}_{hash(url)}"
+            if st.button("🤖 仅根据标题推测背景与影响", key=btn_key_analyze):
                 with st.spinner("AI 正在深度研判中..."):
                     prompt = f"外媒最新报道：{title_en} (中文译名：{title_zh})。请基于这条新闻标题，推测该事件的背景信息、可能产生的地缘政治/经济影响，并列出后续观察指标。"
                     try:
@@ -273,9 +296,8 @@ with tab1:
 
 with tab2:
     st.subheader("🎯 重点人物与议题追踪")
-    st.write("点击下方模块获取最新动态（系统会自动翻译，并支持点开单条让AI深度研判）。")
+    st.write("点击下方模块获取最新动态。")
     
-    # 🚀 新增了“📈 全球经济动态”模块
     targets = {
         "🇺🇸 美国总统(特朗普)": "\"Donald Trump\" OR \"President Trump\" OR \"White House\"",
         "🇷🇺 普京": "\"Vladimir Putin\" OR \"President Putin\" OR Kremlin",
