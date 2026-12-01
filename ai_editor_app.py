@@ -40,7 +40,9 @@ deepseek_key = str(st.secrets.get("DEEPSEEK_API_KEY", "")).strip()
 
 HEADERS = {
     "apikey": supabase_key,
-    "Authorization": f"Bearer {supabase_key}"
+    "Authorization": f"Bearer {supabase_key}",
+    "Content-Type": "application/json",
+    "Prefer": "return=representation"
 }
 
 st.title("🌍 全球政军情报指挥中心")
@@ -67,30 +69,45 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
     )
     return resp.choices[0].message.content
 
-# 🚀 新增：正文抓取与摘要功能
 def fetch_and_summarize(url: str):
     try:
-        # 1. 伪装成浏览器抓取网页
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"}
         response = requests.get(url, headers=headers, timeout=15)
         response.raise_for_status()
-        
-        # 2. 用 trafilatura 提取干净正文
         text = trafilatura.extract(response.text)
-        
         if not text or len(text) < 100:
-            return "⚠️ 无法提取该网页的正文，可能被反爬限制，请点击上方链接阅读原文。"
-            
-        # 3. 如果正文太长，截取前 6000 个字符（大约能覆盖核心内容），避免超 Token
-        text_to_analyze = text[:6000] 
+            return None
+        return text[:6000] 
+    except Exception:
+        return None
+
+# 🚀 新增：存入数据库的函数
+def save_to_supabase(topic: str, time_str: str, summary: str, url: str):
+    """将抓取到的新闻存入 Supabase"""
+    # 先检查是否已经存过了（防止重复点击）
+    check_url = f"{api_url}?select=id&topic=eq.{urllib.parse.quote(topic)}"
+    try:
+        check_res = requests.get(check_url, headers=HEADERS)
+        if check_res.status_code == 200 and len(check_res.json()) > 0:
+            return "exists"
+    except:
+        pass
         
-        # 4. 让 AI 总结
-        prompt = f"请阅读以下外媒新闻正文，并用中文写一段300字左右的摘要，提取核心事实、数据及影响。\n\n正文：\n{text_to_analyze}"
-        summary = analyze_text(prompt, focus="提取核心事实并总结")
-        return summary
-        
+    # 拼接存入的数据
+    payload = {
+        "topic": topic,
+        "time": time_str,
+        "summary": f"{summary}\n\n🔗 **原文链接:** {url}" if summary else f"🔗 **原文链接:** {url}"
+    }
+    
+    try:
+        res = requests.post(api_url, headers=HEADERS, json=payload)
+        if res.status_code in [200, 201]:
+            return "success"
+        else:
+            return f"error: {res.text}"
     except Exception as e:
-        return f"⚠️ 抓取失败：{str(e)}。请点击链接直接阅读原文。"
+        return f"error: {e}"
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def translate_titles(titles_tuple):
@@ -174,17 +191,43 @@ def render_news_cards(result, tab_prefix=""):
             st.write(f"**英文原标：** {title_en}")
             
             # 按钮排布
-            col1, col2 = st.columns([1, 1])
+            col1, col2, col3 = st.columns([1, 1, 1])
             with col1:
-                st.link_button("🔗 点击阅读外媒原网页", url, use_container_width=True)
-            with col2:
-                # 🚀 新增：一键全文总结按钮
-                btn_key_full = f"full_{tab_prefix}_{i}_{hash(url)}"
-                if st.button("📄 抓取全文并AI总结", key=btn_key_full, use_container_width=True):
-                    with st.spinner("正在突破网页防线，阅读并总结正文..."):
-                        summary = fetch_and_summarize(url)
-                        st.info(summary)
+                st.link_button("🔗 阅读原文", url, use_container_width=True)
             
+            # 抓取全文
+            btn_key_full = f"full_{tab_prefix}_{i}_{hash(url)}"
+            if f"summarized_{btn_key_full}" not in st.session_state:
+                if st.button("📄 全文总结", key=btn_key_full, use_container_width=True):
+                    with st.spinner("正在阅读并总结..."):
+                        raw_text = fetch_and_summarize(url)
+                        if raw_text:
+                            prompt = f"请阅读以下外媒新闻正文，并用中文写一段300字左右的摘要，提取核心事实、数据及影响。\n\n正文：\n{raw_text}"
+                            st.session_state[f"summarized_{btn_key_full}"] = analyze_text(prompt)
+                        else:
+                            st.session_state[f"summarized_{btn_key_full}"] = "⚠️ 无法提取该网页的正文，请直接点击原文阅读。"
+            
+            # 🚀 新增：存入数据库按钮
+            with col3:
+                btn_key_save = f"save_{tab_prefix}_{i}_{hash(url)}"
+                if st.button("📥 存入情报库", key=btn_key_save, use_container_width=True):
+                    # 如果已经总结过，把总结存进去；否则存原标题
+                    saved_summary = st.session_state.get(f"summarized_{btn_key_full}", "")
+                    topic_to_save = f"{title_zh} | {title_en}"
+                    
+                    with st.spinner("正在写入云端数据库..."):
+                        save_res = save_to_supabase(topic_to_save, time_str, saved_summary, url)
+                        if save_res == "success":
+                            st.success("✅ 已成功存入情报库！(请刷新页面侧边栏查看)")
+                        elif save_res == "exists":
+                            st.warning("⚠️ 这条新闻已经在情报库里了。")
+                        else:
+                            st.error(f"❌ 存入失败: {save_res}")
+
+            # 展示总结结果
+            if f"summarized_{btn_key_full}" in st.session_state:
+                st.info(st.session_state[f"summarized_{btn_key_full}"])
+
             st.divider()
             
             # 原有的基于标题的背景分析
