@@ -40,7 +40,9 @@ deepseek_key = str(st.secrets.get("DEEPSEEK_API_KEY", "")).strip()
 
 HEADERS = {
     "apikey": supabase_key,
-    "Authorization": f"Bearer {supabase_key}"
+    "Authorization": f"Bearer {supabase_key}",
+    "Content-Type": "application/json",
+    "Prefer": "return=representation"
 }
 
 st.title("🌍 全球政军情报指挥中心")
@@ -67,36 +69,51 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
     )
     return resp.choices[0].message.content
 
-# 🚀 新增：正文抓取与摘要功能
 def fetch_and_summarize(url: str):
     try:
-        # 1. 伪装成浏览器抓取网页
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"}
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
         response = requests.get(url, headers=headers, timeout=15)
         response.raise_for_status()
-        
-        # 2. 用 trafilatura 提取干净正文
         text = trafilatura.extract(response.text)
-        
         if not text or len(text) < 100:
-            return "⚠️ 无法提取该网页的正文，可能被反爬限制，请点击上方链接阅读原文。"
-            
-        # 3. 如果正文太长，截取前 6000 个字符（大约能覆盖核心内容），避免超 Token
-        text_to_analyze = text[:6000] 
+            return None
+        return text[:6000] 
+    except Exception:
+        return None
+
+def save_to_supabase(topic: str, original_time: str, summary: str, url: str):
+    try:
+        check_res = requests.get(f"{api_url}?select=topic&limit=100", headers=HEADERS)
+        if check_res.status_code == 200:
+            existing_topics = [item['topic'] for item in check_res.json()]
+            if topic in existing_topics:
+                return "exists"
+    except:
+        pass
         
-        # 4. 让 AI 总结
-        prompt = f"请阅读以下外媒新闻正文，并用中文写一段300字左右的摘要，提取核心事实、数据及影响。\n\n正文：\n{text_to_analyze}"
-        summary = analyze_text(prompt, focus="提取核心事实并总结")
-        return summary
-        
+    current_time = datetime.now().strftime("%Y-%m-%d %H:%M")
+    final_topic = f"[快讯] {topic}"
+    
+    payload = {
+        "topic": final_topic,
+        "time": current_time,
+        "summary": f"**外媒发布时间：** {original_time}\n\n{summary}\n\n🔗 **原文链接:** {url}" if summary else f"**外媒发布时间：** {original_time}\n\n🔗 **原文链接:** {url}"
+    }
+    
+    try:
+        res = requests.post(api_url, headers=HEADERS, json=payload)
+        if res.status_code in [200, 201]:
+            return "success"
+        else:
+            return f"error: {res.text}"
     except Exception as e:
-        return f"⚠️ 抓取失败：{str(e)}。请点击链接直接阅读原文。"
+        return f"error: {e}"
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def translate_titles(titles_tuple):
     if not deepseek_key or not titles_tuple:
         return list(titles_tuple)
-    prompt = "请将以下英文新闻标题翻译成中文，保持新闻简报的专业客观风格。请严格按行返回翻译结果，不要包含任何序号、解释或额外空行，只输出翻译后的纯文本。\n\n"
+    prompt = "请将以下英文新闻标题翻译成中文。请严格按行返回翻译结果，不要包含任何序号或解释，只输出纯文本。\n\n"
     for t in titles_tuple:
         prompt += f"{t}\n"
     try:
@@ -135,21 +152,6 @@ def fetch_google_news(keyword: str, max_records: int = 20):
     except Exception as e:
         return {"error": f"Google News 请求失败: {e}"}
 
-def fetch_gdelt_news(keyword: str, country_code: str = "", max_records: int = 20):
-    time.sleep(2)
-    url = "https://api.gdeltproject.org/api/v2/doc/doc"
-    query = keyword + (f" sourcecountry:{country_code}" if country_code else "")
-    params = {"query": query, "mode": "artlist", "format": "json", "maxrecords": str(max_records), "sort": "datedesc"}
-    try:
-        response = requests.get(url, params=params, timeout=(10, 60))
-        if response.status_code == 429: return {"error": "❌ GDELT 接口繁忙（429），请切换 Google News。"}
-        if not response.text.strip().startswith("{"): return {"error": "❌ GDELT 返回非 JSON 数据，被限流。"}
-        data = response.json()
-        if not isinstance(data, dict) or "articles" not in data: return []
-        return data["articles"]
-    except Exception as e: 
-        return {"error": f"请求失败: {e}"}
-
 def render_news_cards(result, tab_prefix=""):
     if isinstance(result, dict) and "error" in result:
         st.error(result["error"])
@@ -173,21 +175,45 @@ def render_news_cards(result, tab_prefix=""):
         with st.expander(f"🕒 {time_str} | {title_zh}"):
             st.write(f"**英文原标：** {title_en}")
             
-            # 按钮排布
-            col1, col2 = st.columns([1, 1])
+            # 🚀 这里就是三个按钮的排布
+            col1, col2, col3 = st.columns([1, 1, 1])
             with col1:
-                st.link_button("🔗 点击阅读外媒原网页", url, use_container_width=True)
-            with col2:
-                # 🚀 新增：一键全文总结按钮
-                btn_key_full = f"full_{tab_prefix}_{i}_{hash(url)}"
-                if st.button("📄 抓取全文并AI总结", key=btn_key_full, use_container_width=True):
-                    with st.spinner("正在突破网页防线，阅读并总结正文..."):
-                        summary = fetch_and_summarize(url)
-                        st.info(summary)
+                st.link_button("🔗 阅读原文", url, use_container_width=True)
             
+            with col2:
+                btn_key_full = f"full_{tab_prefix}_{i}_{hash(url)}"
+                if f"summarized_{btn_key_full}" not in st.session_state:
+                    if st.button("📄 全文总结", key=btn_key_full, use_container_width=True):
+                        with st.spinner("正在阅读并总结..."):
+                            raw_text = fetch_and_summarize(url)
+                            if raw_text:
+                                prompt = f"请阅读以下外媒新闻正文，并用中文写一段300字左右的摘要，提取核心事实、数据及影响。\n\n正文：\n{raw_text}"
+                                st.session_state[f"summarized_{btn_key_full}"] = analyze_text(prompt)
+                            else:
+                                st.session_state[f"summarized_{btn_key_full}"] = "⚠️ 无法提取该网页的正文，请直接点击原文阅读。"
+            
+            with col3:
+                btn_key_save = f"save_{tab_prefix}_{i}_{hash(url)}"
+                if st.button("📥 存入情报库", key=btn_key_save, use_container_width=True):
+                    saved_summary = st.session_state.get(f"summarized_{btn_key_full}", "")
+                    topic_to_save = f"{title_zh} | {title_en}"
+                    
+                    with st.spinner("正在写入云端数据库..."):
+                        save_res = save_to_supabase(topic_to_save, time_str, saved_summary, url)
+                        if save_res == "success":
+                            st.success("✅ 已成功存入！已置顶于侧边栏。")
+                            time.sleep(1)
+                            st.rerun()
+                        elif save_res == "exists":
+                            st.warning("⚠️ 这条新闻已经在情报库里了。")
+                        else:
+                            st.error(f"❌ 存入失败: {save_res}")
+
+            if f"summarized_{btn_key_full}" in st.session_state:
+                st.info(st.session_state[f"summarized_{btn_key_full}"])
+
             st.divider()
             
-            # 原有的基于标题的背景分析
             btn_key_analyze = f"analyze_{tab_prefix}_{i}_{hash(url)}"
             if st.button("🤖 仅根据标题推测背景与影响", key=btn_key_analyze):
                 with st.spinner("AI 正在深度研判中..."):
@@ -219,9 +245,13 @@ with st.sidebar:
         st.info("暂无历史记录。")
     else:
         for item in history_data:
-            with st.expander(f"🕒 {item.get('time', '未知时间')}"):
-                text_preview = item.get("summary") or item.get("topic") or item.get("content") or "无内容"
-                st.markdown(str(text_preview)[:300] + "...")
+            topic_str = str(item.get('topic', '无标题'))
+            short_title = topic_str[:20] + "..." if len(topic_str) > 20 else topic_str
+            
+            with st.expander(f"🕒 {item.get('time', '未知时间')} | {short_title}"):
+                st.markdown(f"**完整标题:** {topic_str}")
+                text_preview = item.get("summary") or item.get("content") or "无内容"
+                st.markdown(str(text_preview)[:500] + "...")
                 if st.button("🗑️ 删除", key=f"del_{item.get('id')}"):
                     requests.delete(f"{api_url}?id=eq.{item.get('id')}", headers=HEADERS)
                     st.rerun()
@@ -251,31 +281,19 @@ with tab1:
 
     if keyword:
         kw = keyword.strip().lower()
-        matched = [item for item in history_data if kw in str(item.get("topic") or "").lower() or kw in str(item.get("summary") or "").lower() or kw in str(item.get("content") or "").lower()][:search_limit]
+        matched = [item for item in history_data if kw in str(item.get("topic") or "").lower() or kw in str(item.get("summary") or "").lower()][:search_limit]
 
         st.subheader(f"🔍 历史库搜索结果：{keyword}（{len(matched)} 条）")
         if not matched:
             st.info("没有找到匹配内容。")
         else:
-            if st.button("📝 生成主题简报", key="brief_btn"):
-                material = "\n\n".join([f"主题：{item.get('topic', '')}\n内容：{str(item.get('summary') or item.get('content') or '')[:800]}" for item in matched[:10]])
-                with st.spinner("正在生成主题简报..."):
-                    try: st.session_state["search_brief"] = analyze_text(material, focus="汇总相关动态、判断趋势")
-                    except Exception as e: st.error(f"简报生成失败：{e}")
-
-            if st.session_state.get("search_brief"):
-                with st.container(border=True):
-                    st.markdown("### 📝 主题简报")
-                    st.markdown(st.session_state["search_brief"])
-            st.divider()
-
             for item in matched:
                 item_id = item.get("id")
-                full_text = str(item.get("summary") or item.get("content") or item.get("topic") or "")
+                full_text = str(item.get("summary") or item.get("topic") or "")
                 with st.container(border=True):
                     st.subheader(f"📌 {item.get('topic', '无标题')}")
                     st.caption(f"时间：{item.get('time', '未知')}")
-                    st.markdown(full_text[:1000] + ("..." if len(full_text) > 1000 else ""))
+                    st.markdown(full_text[:1000])
                     if st.button("🤖 AI 分析这条", key=f"ai_{item_id}"):
                         with st.spinner("分析中..."):
                             try: st.session_state[f"analysis_{item_id}"] = analyze_text(full_text)
@@ -287,12 +305,30 @@ with tab1:
         if not history_data:
             st.warning("还没有数据。")
         else:
-            with st.container(border=True):
-                latest_text = str(history_data[0].get("summary") or history_data[0].get("topic") or history_data[0].get("content") or "暂无内容")
-                st.subheader(f"📌 最新深度内参：{history_data[0].get('topic', '全球军政内参')}")
-                st.caption(f"生成时间：{history_data[0].get('time')}")
-                st.divider()
-                st.markdown(latest_text)
+            tab_internal, tab_flash = st.tabs(["📄 每日深度内参", "⚡ 外媒快讯 (手动存入)"])
+            
+            with tab_internal:
+                internal_news = [item for item in history_data if not str(item.get('topic', '')).startswith("[快讯]")]
+                if not internal_news:
+                    st.info("暂无每日内参。")
+                else:
+                    with st.container(border=True):
+                        latest_text = str(internal_news[0].get("summary") or internal_news[0].get("content") or "暂无内容")
+                        st.subheader(f"📌 最新深度内参：{internal_news[0].get('topic')}")
+                        st.caption(f"生成时间：{internal_news[0].get('time')}")
+                        st.divider()
+                        st.markdown(latest_text)
+                        
+            with tab_flash:
+                flash_news = [item for item in history_data if str(item.get('topic', '')).startswith("[快讯]")]
+                if not flash_news:
+                    st.info("暂无手动存入的外媒快讯。去「重点追踪」里抓一条存进来试试吧！")
+                else:
+                    for item in flash_news:
+                        with st.container(border=True):
+                            st.subheader(f"⚡ {item.get('topic').replace('[快讯] ', '')}")
+                            st.caption(f"存入时间：{item.get('time')}")
+                            st.markdown(str(item.get('summary', '无内容'))[:1500])
 
 with tab2:
     st.subheader("🎯 重点人物与议题追踪")
