@@ -10,6 +10,9 @@ import trafilatura
 import altair as alt
 from datetime import datetime
 from openai import OpenAI
+# 🚀 引入重试机制
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 st.set_page_config(page_title="全球政军情报指挥中心", page_icon="🌍", layout="wide")
 
@@ -28,7 +31,7 @@ if not st.session_state.logged_in:
             st.error("❌ 密码错误。")
     st.stop()
 
-# ================= 1. 配置 =================
+# ================= 1. 配置与网络重试 =================
 raw_url = str(st.secrets.get("SUPABASE_URL", "")).strip().lower()
 if "supabase.co" in raw_url:
     domain = raw_url.split("supabase.co")[0] + "supabase.co"
@@ -38,7 +41,7 @@ else:
 api_url = f"https://{domain}/rest/v1/history" if not domain.startswith("http") else f"{domain}/rest/v1/history"
 supabase_key = str(st.secrets.get("SUPABASE_KEY", "")).strip()
 deepseek_key = str(st.secrets.get("DEEPSEEK_API_KEY", "")).strip()
-wecom_webhook = str(st.secrets.get("WECOM_WEBHOOK", "")).strip() # 🚀 企业微信 Webhook
+wecom_webhook = str(st.secrets.get("WECOM_WEBHOOK", "")).strip()
 
 HEADERS = {
     "apikey": supabase_key,
@@ -46,6 +49,11 @@ HEADERS = {
     "Content-Type": "application/json",
     "Prefer": "return=representation"
 }
+
+# 🚀 设置重试机制：如果 DNS 解析失败，自动重试 3 次
+session = requests.Session()
+retries = Retry(total=3, backoff_factor=1, status_forcelist=[500, 502, 503, 504])
+session.mount('https://', HTTPAdapter(max_retries=retries))
 
 st.title("🌍 全球政军情报指挥中心")
 st.write("后台每日自动抓取、AI 研判并写入云端；支持读取展示、历史搜索与全球媒体实时检索。")
@@ -64,7 +72,7 @@ with st.sidebar:
                         "content": "### 🔔 情报系统测试\n> 企业微信推送通道已成功打通！你的情报预警系统已就绪。"
                     }
                 }
-                res = requests.post(wecom_webhook, json=payload, timeout=10)
+                res = session.post(wecom_webhook, json=payload, timeout=10)
                 if res.status_code == 200 and res.json().get("errcode") == 0:
                     st.success("测试消息已发送！请查看企业微信。")
                 else:
@@ -92,14 +100,13 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
     )
     return resp.choices[0].message.content
 
-# 🚀 发送企业微信消息
 def send_to_wecom(title_zh, title_en, url):
     if not wecom_webhook:
         return "未配置企业微信 Webhook"
     try:
         content = f"### 🚨 外媒快讯\n> **中文：** {title_zh}\n> **英文：** {title_en}\n\n[点击阅读原文]({url})"
         payload = {"msgtype": "markdown", "markdown": {"content": content}}
-        res = requests.post(wecom_webhook, json=payload, timeout=10)
+        res = session.post(wecom_webhook, json=payload, timeout=10)
         if res.status_code == 200 and res.json().get("errcode") == 0:
             return "success"
         return "fail"
@@ -131,14 +138,14 @@ def analyze_sentiment(titles_tuple):
 def fetch_and_summarize(url: str):
     try:
         headers = {"User-Agent": "Mozilla/5.0"}
-        response = requests.get(url, headers=headers, timeout=15)
+        response = session.get(url, headers=headers, timeout=15)
         text = trafilatura.extract(response.text)
         return text[:6000] if text and len(text) > 100 else None
     except: return None
 
 def save_to_supabase(topic: str, original_time: str, summary: str, url: str):
     try:
-        check_res = requests.get(f"{api_url}?select=topic&limit=100", headers=HEADERS)
+        check_res = session.get(f"{api_url}?select=topic&limit=100", headers=HEADERS)
         if check_res.status_code == 200:
             existing_topics = [item['topic'] for item in check_res.json()]
             if topic in existing_topics: return "exists"
@@ -151,7 +158,7 @@ def save_to_supabase(topic: str, original_time: str, summary: str, url: str):
         "summary": f"**外媒发布时间：** {original_time}\n\n{summary}\n\n🔗 **原文链接:** {url}" if summary else f"**外媒发布时间：** {original_time}\n\n🔗 **原文链接:** {url}"
     }
     try:
-        res = requests.post(api_url, headers=HEADERS, json=payload)
+        res = session.post(api_url, headers=HEADERS, json=payload)
         return "success" if res.status_code in [200, 201] else f"error: {res.text}"
     except Exception as e: return f"error: {e}"
 
@@ -174,7 +181,7 @@ def translate_titles(titles_tuple):
 def fetch_google_news(keyword: str, max_records: int = 20):
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(keyword)}&hl=en-US&gl=US&ceid=US:en"
     try:
-        res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+        res = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
         root = ET.fromstring(res.content)
         articles = []
         for item in root.findall(".//item"):
@@ -279,7 +286,7 @@ with st.sidebar:
     st.header("☁️ 历史情报库")
     history_data = []
     try:
-        res = requests.get(f"{api_url}?select=*&order=time.desc", headers=HEADERS, timeout=10)
+        res = session.get(f"{api_url}?select=*&order=time.desc", headers=HEADERS, timeout=10)
         if res.status_code == 200: history_data = res.json()
     except Exception as e: st.error(f"网络错误: {e}")
 
@@ -292,7 +299,7 @@ with st.sidebar:
                 st.markdown(f"**完整标题:** {topic_str}")
                 st.markdown(str(item.get("summary") or "无内容")[:500] + "...")
                 if st.button("🗑️ 删除", key=f"del_{item.get('id')}"):
-                    requests.delete(f"{api_url}?id=eq.{item.get('id')}", headers=HEADERS)
+                    session.delete(f"{api_url}?id=eq.{item.get('id')}", headers=HEADERS)
                     st.rerun()
 
 # ================= 4. 页面主体 =================
