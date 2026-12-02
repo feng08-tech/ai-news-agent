@@ -25,3 +25,4 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}  # 👈 必须加上这一行，且缩进要和上面一样！
