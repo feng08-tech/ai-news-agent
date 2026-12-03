@@ -10,6 +10,7 @@ import trafilatura
 import altair as alt
 from datetime import datetime
 from openai import OpenAI
+
 # 🚀 引入重试机制
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -24,7 +25,13 @@ if not st.session_state.logged_in:
     st.title("🔐 全球政军情报指挥中心 - 访问受限")
     password_input = st.text_input("请输入访问密码：", type="password")
     if st.button("登录系统", type="primary"):
-        if password_input == st.secrets.get("APP_PASSWORD", "123456"):
+        # 本地测试默认密码为 123456，如果在云端用了 secrets 会读取 secrets
+        try:
+            real_password = st.secrets.get("APP_PASSWORD", "123456")
+        except:
+            real_password = "123456"
+            
+        if password_input == real_password:
             st.session_state.logged_in = True
             st.rerun()
         else:
@@ -32,16 +39,22 @@ if not st.session_state.logged_in:
     st.stop()
 
 # ================= 1. 配置与网络重试 =================
-raw_url = str(st.secrets.get("SUPABASE_URL", "")).strip().lower()
+# 兼容本地没有 secrets.toml 的情况
+try:
+    raw_url = str(st.secrets.get("SUPABASE_URL", "")).strip().lower()
+    supabase_key = str(st.secrets.get("SUPABASE_KEY", "")).strip()
+    wecom_webhook = str(st.secrets.get("WECOM_WEBHOOK", "")).strip()
+except:
+    raw_url = ""
+    supabase_key = ""
+    wecom_webhook = ""
+
 if "supabase.co" in raw_url:
     domain = raw_url.split("supabase.co")[0] + "supabase.co"
 else:
     domain = raw_url
 
 api_url = f"https://{domain}/rest/v1/history" if not domain.startswith("http") else f"{domain}/rest/v1/history"
-supabase_key = str(st.secrets.get("SUPABASE_KEY", "")).strip()
-deepseek_key = str(st.secrets.get("DEEPSEEK_API_KEY", "")).strip()
-wecom_webhook = str(st.secrets.get("WECOM_WEBHOOK", "")).strip()
 
 HEADERS = {
     "apikey": supabase_key,
@@ -50,7 +63,7 @@ HEADERS = {
     "Prefer": "return=representation"
 }
 
-# 🚀 设置重试机制：如果 DNS 解析失败，自动重试 3 次
+# 🚀 设置重试机制
 session = requests.Session()
 retries = Retry(total=3, backoff_factor=1, status_forcelist=[500, 502, 503, 504])
 session.mount('https://', HTTPAdapter(max_retries=retries))
@@ -66,15 +79,10 @@ with st.sidebar:
             st.error("未配置 WECOM_WEBHOOK")
         else:
             try:
-                payload = {
-                    "msgtype": "markdown",
-                    "markdown": {
-                        "content": "### 🔔 情报系统测试\n> 企业微信推送通道已成功打通！你的情报预警系统已就绪。"
-                    }
-                }
+                payload = {"msgtype": "markdown", "markdown": {"content": "### 🔔 情报系统测试\n> 企业微信推送通道已成功打通！"}}
                 res = session.post(wecom_webhook, json=payload, timeout=10)
                 if res.status_code == 200 and res.json().get("errcode") == 0:
-                    st.success("测试消息已发送！请查看企业微信。")
+                    st.success("测试消息已发送！")
                 else:
                     st.error(f"发送失败: {res.text}")
             except Exception as e:
@@ -85,20 +93,30 @@ with st.sidebar:
         st.session_state.logged_in = False
         st.rerun()
 
-# ================= 2. 核心函数 =================
+# ================= 2. 核心函数（已替换为本地 Ollama） =================
+
+# ⚠️ 注意：这里改成了你本地的 Ollama 模型！
+# 如果你在终端输入 ollama list，你的模型名字叫别的（比如 llama3 或 deepseek-r1），请把下面这个改掉。
+LOCAL_MODEL_NAME = "qwen2.5" 
+
+def get_ai_client():
+    # 连接你本机的 Ollama，不需要任何 API Key 和代理
+    return OpenAI(api_key="ollama", base_url="http://127.0.0.1:11434/v1")
+
 def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
-    if not deepseek_key:
-        raise RuntimeError("未配置 DEEPSEEK_API_KEY。")
-    client = OpenAI(api_key=deepseek_key, base_url="https://api.deepseek.com")
-    resp = client.chat.completions.create(
-        model="deepseek-chat",
-        messages=[
-            {"role": "system", "content": "你是一名严谨的军政与经济情报分析助手，只基于给定材料分析，不编造。"},
-            {"role": "user", "content": f"请基于以下内容进行分析。重点：{focus}\n\n{text}"}
-        ],
-        temperature=0.3
-    )
-    return resp.choices[0].message.content
+    try:
+        client = get_ai_client()
+        resp = client.chat.completions.create(
+            model=LOCAL_MODEL_NAME,
+            messages=[
+                {"role": "system", "content": "你是一名严谨的军政与经济情报分析助手，只基于给定材料分析，不编造。"},
+                {"role": "user", "content": f"请基于以下内容进行分析。重点：{focus}\n\n{text}"}
+            ],
+            temperature=0.3
+        )
+        return resp.choices[0].message.content
+    except Exception as e:
+        return f"⚠️ 本地 AI 分析失败，请确保 Ollama 软件在后台运行且模型名称正确。错误: {e}"
 
 def send_to_wecom(title_zh, title_en, url):
     if not wecom_webhook:
@@ -115,14 +133,13 @@ def send_to_wecom(title_zh, title_en, url):
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def analyze_sentiment(titles_tuple):
-    if not deepseek_key or not titles_tuple:
-        return ["中立"] * len(titles_tuple)
+    if not titles_tuple: return ["中立"] * len(titles_tuple)
     prompt = "请分析以下英文新闻标题的情绪倾向（积极、消极、中立）。严格按行返回，只输出这三个词之一。\n\n"
     for t in titles_tuple: prompt += f"{t}\n"
     try:
-        client = OpenAI(api_key=deepseek_key, base_url="https://api.deepseek.com")
+        client = get_ai_client()
         resp = client.chat.completions.create(
-            model="deepseek-chat",
+            model=LOCAL_MODEL_NAME,
             messages=[{"role": "system", "content": "你是一名金融分析师。"}, {"role": "user", "content": prompt}],
             temperature=0.1
         )
@@ -144,6 +161,8 @@ def fetch_and_summarize(url: str):
     except: return None
 
 def save_to_supabase(topic: str, original_time: str, summary: str, url: str):
+    if not api_url or not supabase_key:
+        return "error: 未配置 Supabase"
     try:
         check_res = session.get(f"{api_url}?select=topic&limit=100", headers=HEADERS)
         if check_res.status_code == 200:
@@ -164,13 +183,13 @@ def save_to_supabase(topic: str, original_time: str, summary: str, url: str):
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def translate_titles(titles_tuple):
-    if not deepseek_key or not titles_tuple: return list(titles_tuple)
+    if not titles_tuple: return list(titles_tuple)
     prompt = "请将以下英文新闻标题翻译成中文。严格按行返回翻译结果，只输出纯文本。\n\n"
     for t in titles_tuple: prompt += f"{t}\n"
     try:
-        client = OpenAI(api_key=deepseek_key, base_url="https://api.deepseek.com")
+        client = get_ai_client()
         resp = client.chat.completions.create(
-            model="deepseek-chat",
+            model=LOCAL_MODEL_NAME,
             messages=[{"role": "system", "content": "你是一名专业的翻译。"}, {"role": "user", "content": prompt}],
             temperature=0.1
         )
@@ -190,7 +209,7 @@ def fetch_google_news(keyword: str, max_records: int = 20):
             except: formatted_time = pub_date
             articles.append({"title": item.findtext("title"), "url": item.findtext("link"), "seendate": formatted_time})
         return articles[:max_records]
-    except Exception as e: return {"error": f"请求失败: {e}"}
+    except Exception as e: return {"error": f"请求失败: {e}。注意：Google News 在国内需要代理才能访问。"}
 
 def render_news_cards(result, tab_prefix=""):
     if isinstance(result, dict) and "error" in result:
@@ -200,7 +219,8 @@ def render_news_cards(result, tab_prefix=""):
         
     st.success(f"共获取到 {len(result)} 条最新报道！")
     raw_titles = [art.get("title", "") for art in result]
-    with st.spinner("AI 翻译中..."):
+    
+    with st.spinner("本地 AI 翻译中（速度取决于你的电脑性能）..."):
         translated_titles = translate_titles(tuple(raw_titles))
         
     # 情绪看板
@@ -209,7 +229,7 @@ def render_news_cards(result, tab_prefix=""):
         with col_chart_title: st.markdown("### 📊 媒体情绪倾向趋势分析")
         with col_chart_btn:
             if st.button("🧠 生成情绪看板", key=f"sentiment_{tab_prefix}", use_container_width=True):
-                with st.spinner("AI 扫描中..."):
+                with st.spinner("本地 AI 扫描中..."):
                     st.session_state[f"sentiments_{tab_prefix}"] = analyze_sentiment(tuple(raw_titles))
         
         if f"sentiments_{tab_prefix}" in st.session_state:
@@ -220,13 +240,8 @@ def render_news_cards(result, tab_prefix=""):
                 y='数量',
                 color=alt.Color('情绪', scale=alt.Scale(domain=['积极', '中立', '消极'], range=['#28a745', '#ffc107', '#dc3545'])),
             ).properties(height=250)
-            pie = alt.Chart(df_chart).mark_arc(innerRadius=50).encode(
-                theta='数量',
-                color=alt.Color('情绪', scale=alt.Scale(domain=['积极', '中立', '消极'], range=['#28a745', '#ffc107', '#dc3545'])),
-            ).properties(height=250)
             c1, c2 = st.columns(2)
             c1.altair_chart(chart, use_container_width=True)
-            c2.altair_chart(pie, use_container_width=True)
         else:
             st.info("点击右侧按钮生成情绪看板。")
 
@@ -285,13 +300,18 @@ with st.sidebar:
     st.divider()
     st.header("☁️ 历史情报库")
     history_data = []
-    try:
-        res = session.get(f"{api_url}?select=*&order=time.desc", headers=HEADERS, timeout=10)
-        if res.status_code == 200: history_data = res.json()
-    except Exception as e: st.error(f"网络错误: {e}")
-
-    if not history_data: st.info("暂无历史记录。")
+    
+    if not api_url or not supabase_key:
+        st.warning("未配置 Supabase，无法读取历史库。")
     else:
+        try:
+            res = session.get(f"{api_url}?select=*&order=time.desc", headers=HEADERS, timeout=10)
+            if res.status_code == 200: history_data = res.json()
+        except Exception as e: st.error(f"网络错误: {e}")
+
+    if not history_data and api_url and supabase_key: 
+        st.info("暂无历史记录。")
+    elif history_data:
         for item in history_data:
             topic_str = str(item.get('topic', '无标题'))
             short_title = topic_str[:20] + "..." if len(topic_str) > 20 else topic_str
