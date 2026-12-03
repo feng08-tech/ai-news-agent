@@ -10,3 +10,9 @@ python-dateutil
 beautifulsoup4
 bcrypt
 trafilatura
+gdelt-client
+feedparser
+jieba
+sentence-transformers
+spacy
+supabase
