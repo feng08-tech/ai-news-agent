@@ -16,3 +16,6 @@ jieba
 sentence-transformers
 spacy
 supabase
+simhash
+supabase
+python-dotenv
