@@ -2,7 +2,7 @@ name: daily-news-pipeline
 
 on:
   schedule:
-    - cron: '0 23 * * *'   # 每天北京时间早上 7 点自动跑
+    - cron: '0 23 * * *'   # 每天 UTC 23:00 (北京时间早上 7 点) 自动运行
   workflow_dispatch:        # 允许在网页上手动点击运行
 
 jobs:
@@ -18,14 +18,14 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -r requirements.txt
-          pip install sentence-transformers # 确保下载模型库
+          pip install sentence-transformers
 
       - name: Fetch news
         run: python crawler.py
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-          HF_ENDPOINT: https://hf-mirror.com  # 关键：让云端也能下载模型
+          HF_ENDPOINT: https://hf-mirror.com  # 让云端服务器也能通过国内镜像下载模型
 
       - name: Cluster events
         run: python jobs/cluster_events.py
@@ -38,11 +38,13 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          # 👇 关键映射：把你在 GitHub 配置的 LLM_API_KEY 赋值给代码需要的 DEEPSEEK_API_KEY
+          DEEPSEEK_API_KEY: ${{ secrets.LLM_API_KEY }} 
 
       - name: Generate pending reports
         run: python jobs/run_pending_reports.py
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          # 👇 同样进行映射
+          DEEPSEEK_API_KEY: ${{ secrets.LLM_API_KEY }}
