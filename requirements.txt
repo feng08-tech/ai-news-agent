@@ -11,11 +11,7 @@ beautifulsoup4
 bcrypt
 trafilatura
 gdelt-client
-feedparser
 jieba
 sentence-transformers
 spacy
-supabase
 simhash
-supabase
-python-dotenv
