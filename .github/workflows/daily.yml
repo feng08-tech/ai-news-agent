@@ -1,28 +1,48 @@
-name: Daily Intel Digest
+name: daily-news-pipeline
 
 on:
   schedule:
-    - cron: "0 23 * * *"   # UTC 23:00 = 北京时间 次日 07:00
-  workflow_dispatch: {}      # 允许手动触发
+    - cron: '0 23 * * *'   # 每天北京时间早上 7 点自动跑
+  workflow_dispatch:        # 允许在网页上手动点击运行
 
 jobs:
-  run:
+  pipeline:
     runs-on: ubuntu-latest
-
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-          cache: "pip"
+          python-version: '3.11'
 
-      - run: pip install -r requirements.txt
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install sentence-transformers # 确保下载模型库
 
-      - run: python daily_digest.py
+      - name: Fetch news
+        run: python crawler.py
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
-          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}  # 👈 必须加上这一行，且缩进要和上面一样！
+          HF_ENDPOINT: https://hf-mirror.com  # 关键：让云端也能下载模型
+
+      - name: Cluster events
+        run: python jobs/cluster_events.py
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+
+      - name: Extract evidence
+        run: python jobs/extract_evidence.py
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+
+      - name: Generate pending reports
+        run: python jobs/run_pending_reports.py
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
