@@ -4,5 +4,8 @@ python-dotenv
 simhash
 pandas
 requests
-supabase
+trafilatura
+openai
+pydeck
+altair
 sentence-transformers
