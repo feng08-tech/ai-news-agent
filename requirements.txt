@@ -4,3 +4,5 @@ python-dotenv
 simhash
 pandas
 requests
+supabase
+sentence-transformers
