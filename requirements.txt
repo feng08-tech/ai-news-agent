@@ -8,4 +8,4 @@ trafilatura
 openai
 pydeck
 altair
-sentence-transformers
+fastembed
