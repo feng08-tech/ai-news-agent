@@ -11,16 +11,11 @@ import json
 from datetime import datetime
 from openai import OpenAI
 
-# 🚀 引入新功能所需的依赖
 from supabase import create_client
-from sentence_transformers import SentenceTransformer
+from fastembed import TextEmbedding  # 替换为轻量级的 fastembed
 
-# 🚀 引入重试机制
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-
-# 兼容国内网络下载大模型
-os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
 
 st.set_page_config(page_title="全球政军情报指挥中心", page_icon="🌍", layout="wide")
 
@@ -49,17 +44,22 @@ try:
     raw_url = str(st.secrets.get("SUPABASE_URL", "")).strip().lower()
     supabase_key = str(st.secrets.get("SUPABASE_KEY", "")).strip()
     wecom_webhook = str(st.secrets.get("WECOM_WEBHOOK", "")).strip()
+    deepseek_api_key = str(st.secrets.get("DEEPSEEK_API_KEY", "")).strip()
 except:
     raw_url = ""
     supabase_key = ""
     wecom_webhook = ""
+    deepseek_api_key = os.environ.get("DEEPSEEK_API_KEY", "")
+
+# 把 DeepSeek API Key 注入环境变量供 OpenAI 库使用
+if deepseek_api_key:
+    os.environ["DEEPSEEK_API_KEY"] = deepseek_api_key
 
 if "supabase.co" in raw_url:
     domain = raw_url.split("supabase.co")[0] + "supabase.co"
 else:
     domain = raw_url
 
-# 原有 history 表的 REST API 地址
 api_url = f"https://{domain}/rest/v1/history" if not domain.startswith("http") else f"{domain}/rest/v1/history"
 
 HEADERS = {
@@ -69,22 +69,22 @@ HEADERS = {
     "Prefer": "return=representation"
 }
 
-# 新增：Supabase 客户端（专门用于新的 news 表和 RPC 调用）
 @st.cache_resource
 def get_supabase_client():
     if not raw_url or not supabase_key: return None
     url = f"https://{domain}" if not domain.startswith("http") else domain
     return create_client(url, supabase_key)
 
-# 新增：加载向量模型（使用缓存，避免重复加载卡死）
+# 使用 fastembed，轻量、极速、不爆内存
 @st.cache_resource(show_spinner=False)
 def get_embedding_model():
     try:
-        return SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
-    except:
+        # 加载与 Supabase 匹配的 384 维模型
+        return TextEmbedding(model_name="sentence-transformers/all-MiniLM-L6-v2")
+    except Exception as e:
+        print(f"模型加载失败: {e}")
         return None
 
-# 🚀 设置重试机制
 session = requests.Session()
 retries = Retry(total=3, backoff_factor=1, status_forcelist=[500, 502, 503, 504])
 session.mount('https://', HTTPAdapter(max_retries=retries))
@@ -114,17 +114,24 @@ with st.sidebar:
         st.session_state.logged_in = False
         st.rerun()
 
-# ================= 2. 核心函数 (保留你原有的逻辑) =================
-LOCAL_MODEL_NAME = "qwen2.5" 
+# ================= 2. 核心函数 =================
 
+# 智能切换：在云端用 DeepSeek，在本地用 Ollama
 def get_ai_client():
+    ds_key = os.environ.get("DEEPSEEK_API_KEY")
+    if ds_key:
+        return OpenAI(api_key=ds_key, base_url="https://api.deepseek.com")
+    # 如果没配 DeepSeek Key，降级回本地 Ollama (仅本地有效)
     return OpenAI(api_key="ollama", base_url="http://127.0.0.1:11434/v1")
+
+def get_model_name():
+    return "deepseek-chat" if os.environ.get("DEEPSEEK_API_KEY") else "qwen2.5"
 
 def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
     try:
         client = get_ai_client()
         resp = client.chat.completions.create(
-            model=LOCAL_MODEL_NAME,
+            model=get_model_name(),
             messages=[
                 {"role": "system", "content": "你是一名严谨的军政与经济情报分析助手，只基于给定材料分析，不编造。"},
                 {"role": "user", "content": f"请基于以下内容进行分析。重点：{focus}\n\n{text}"}
@@ -133,7 +140,7 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
         )
         return resp.choices[0].message.content
     except Exception as e:
-        return f"⚠️ 本地 AI 分析失败，请确保 Ollama 软件在后台运行且模型名称正确。错误: {e}"
+        return f"⚠️ AI 分析失败，请检查 API 配置。错误: {e}"
 
 def send_to_wecom(title_zh, title_en, url):
     if not wecom_webhook: return "未配置企业微信 Webhook"
@@ -153,7 +160,7 @@ def analyze_sentiment(titles_tuple):
     try:
         client = get_ai_client()
         resp = client.chat.completions.create(
-            model=LOCAL_MODEL_NAME,
+            model=get_model_name(),
             messages=[{"role": "system", "content": "你是一名金融分析师。"}, {"role": "user", "content": prompt}],
             temperature=0.1
         )
@@ -201,7 +208,7 @@ def translate_titles(titles_tuple):
     try:
         client = get_ai_client()
         resp = client.chat.completions.create(
-            model=LOCAL_MODEL_NAME,
+            model=get_model_name(),
             messages=[{"role": "system", "content": "你是一名专业的翻译。"}, {"role": "user", "content": prompt}],
             temperature=0.1
         )
@@ -221,7 +228,7 @@ def fetch_google_news(keyword: str, max_records: int = 20):
             except: formatted_time = pub_date
             articles.append({"title": item.findtext("title"), "url": item.findtext("link"), "seendate": formatted_time})
         return articles[:max_records]
-    except Exception as e: return {"error": f"请求失败: {e}。注意：Google News 在国内需要代理才能访问。"}
+    except Exception as e: return {"error": f"请求失败: {e}。"}
 
 def render_news_cards(result, tab_prefix=""):
     if isinstance(result, dict) and "error" in result:
@@ -232,7 +239,7 @@ def render_news_cards(result, tab_prefix=""):
     st.success(f"共获取到 {len(result)} 条最新报道！")
     raw_titles = [art.get("title", "") for art in result]
     
-    with st.spinner("本地 AI 翻译中（速度取决于你的电脑性能）..."):
+    with st.spinner("AI 翻译中..."):
         translated_titles = translate_titles(tuple(raw_titles))
         
     with st.container(border=True):
@@ -240,7 +247,7 @@ def render_news_cards(result, tab_prefix=""):
         with col_chart_title: st.markdown("### 📊 媒体情绪倾向趋势分析")
         with col_chart_btn:
             if st.button("🧠 生成情绪看板", key=f"sentiment_{tab_prefix}", use_container_width=True):
-                with st.spinner("本地 AI 扫描中..."):
+                with st.spinner("AI 扫描中..."):
                     st.session_state[f"sentiments_{tab_prefix}"] = analyze_sentiment(tuple(raw_titles))
         
         if f"sentiments_{tab_prefix}" in st.session_state:
@@ -302,7 +309,6 @@ def render_news_cards(result, tab_prefix=""):
             if f"summarized_{btn_key_full}" in st.session_state:
                 st.info(st.session_state[f"summarized_{btn_key_full}"])
 
-# 新增：用于新标签页渲染 AI 分析卡片
 def render_ai_news(data, show_similarity=False):
     if not data:
         st.info("未找到相关情报。"); return
@@ -327,7 +333,7 @@ def render_ai_news(data, show_similarity=False):
             if item.get("url"):
                 st.link_button("阅读原文", item["url"])
 
-# ================= 3. 侧边栏（历史库） =================
+# ================= 3. 侧边栏 =================
 with st.sidebar:
     st.header("🔍 手动搜索（历史库）")
     keyword = st.text_input("输入历史库关键词", placeholder="例如：台海、俄乌")
@@ -357,7 +363,6 @@ with st.sidebar:
                     st.rerun()
 
 # ================= 4. 页面主体 =================
-# 新增第 4 个标签页
 tab1, tab2, tab3, tab4 = st.tabs(["📊 情报指挥中心", "🎯 重点追踪 (你的关注)", "🌐 全球媒体实时搜索", "🛰️ AI 军政内参检索"])
 
 with tab1:
@@ -420,7 +425,6 @@ with tab3:
     if "search_data" in st.session_state:
         render_news_cards(st.session_state["search_data"], tab_prefix="search")
 
-# 新增：AI 语义内参检索 Tab
 with tab4:
     st.subheader("🛰️ AI 语义深度搜索 (基于 pgvector)")
     st.write("这里的数据来自我们最新打造的高质量新闻抓取管道，支持**语义级搜索**、**AI 智能摘要**和**实体标签提取**。")
@@ -449,7 +453,8 @@ with tab4:
                     else:
                         with st.spinner("AI 正在理解意图并计算相似度..."):
                             try:
-                                embedding = model.encode(query_text, normalize_embeddings=True).tolist()
+                                # fastembed 的调用方式
+                                embedding = list(model.embed([query_text]))[0].tolist()
                                 res = sb_client.rpc("match_news", {
                                     "query_embedding": embedding,
                                     "match_threshold": 0.5,
