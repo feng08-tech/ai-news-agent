@@ -12,7 +12,7 @@ from datetime import datetime
 from openai import OpenAI
 
 from supabase import create_client
-from fastembed import TextEmbedding  # 替换为轻量级的 fastembed
+from fastembed import TextEmbedding
 
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -41,7 +41,7 @@ if not st.session_state.logged_in:
 
 # ================= 1. 配置与网络重试 =================
 try:
-    raw_url = str(st.secrets.get("SUPABASE_URL", "")).strip().lower()
+    raw_url = str(st.secrets.get("SUPABASE_URL", "")).strip()
     supabase_key = str(st.secrets.get("SUPABASE_KEY", "")).strip()
     wecom_webhook = str(st.secrets.get("WECOM_WEBHOOK", "")).strip()
     deepseek_api_key = str(st.secrets.get("DEEPSEEK_API_KEY", "")).strip()
@@ -55,36 +55,35 @@ except:
 if deepseek_api_key:
     os.environ["DEEPSEEK_API_KEY"] = deepseek_api_key
 
-if "supabase.co" in raw_url:
-    domain = raw_url.split("supabase.co")[0] + "supabase.co"
+# 【核心修复】极简、极度安全的 URL 解析，自动清理多余的空格和斜杠
+clean_url = raw_url.rstrip('/')
+if clean_url.startswith("http"):
+    domain = clean_url.replace("https://", "").replace("http://", "").split("/")[0]
+    real_url = f"https://{domain}" # 用于官方客户端
 else:
-    domain = raw_url
+    domain = clean_url
+    real_url = f"https://{domain}" if domain else ""
 
-api_url = f"https://{domain}/rest/v1/history" if not domain.startswith("http") else f"{domain}/rest/v1/history"
-
-HEADERS = {
-    "apikey": supabase_key,
-    "Authorization": f"Bearer {supabase_key}",
-    "Content-Type": "application/json",
-    "Prefer": "return=representation"
-}
-
+# 初始化官方 Supabase 客户端
 @st.cache_resource
 def get_supabase_client():
-    if not raw_url or not supabase_key: return None
-    url = f"https://{domain}" if not domain.startswith("http") else domain
-    return create_client(url, supabase_key)
+    if not real_url or not supabase_key: return None
+    try:
+        return create_client(real_url, supabase_key)
+    except Exception as e:
+        print(f"客户端初始化失败: {e}")
+        return None
 
-# 使用 fastembed，轻量、极速、不爆内存
+# 初始化轻量级向量模型
 @st.cache_resource(show_spinner=False)
 def get_embedding_model():
     try:
-        # 加载与 Supabase 匹配的 384 维模型
         return TextEmbedding(model_name="sentence-transformers/all-MiniLM-L6-v2")
     except Exception as e:
         print(f"模型加载失败: {e}")
         return None
 
+# 针对普通 requests（比如抓取新闻）的重试机制
 session = requests.Session()
 retries = Retry(total=3, backoff_factor=1, status_forcelist=[500, 502, 503, 504])
 session.mount('https://', HTTPAdapter(max_retries=retries))
@@ -114,14 +113,12 @@ with st.sidebar:
         st.session_state.logged_in = False
         st.rerun()
 
-# ================= 2. 核心函数 =================
-
-# 智能切换：在云端用 DeepSeek，在本地用 Ollama
+# ================= 2. 核心功能函数 =================
 def get_ai_client():
     ds_key = os.environ.get("DEEPSEEK_API_KEY")
     if ds_key:
         return OpenAI(api_key=ds_key, base_url="https://api.deepseek.com")
-    # 如果没配 DeepSeek Key，降级回本地 Ollama (仅本地有效)
+    # 降级：如果没配 DeepSeek，尝试连本地 Ollama (仅本地电脑有效)
     return OpenAI(api_key="ollama", base_url="http://127.0.0.1:11434/v1")
 
 def get_model_name():
@@ -180,14 +177,18 @@ def fetch_and_summarize(url: str):
         return text[:6000] if text and len(text) > 100 else None
     except: return None
 
-def save_to_supabase(topic: str, original_time: str, summary: str, url: str):
-    if not api_url or not supabase_key: return "error: 未配置 Supabase"
+# 【核心修复】完全重写保存逻辑，使用官方客户端
+def save_to_history(topic: str, original_time: str, summary: str, url: str):
+    sb_client = get_supabase_client()
+    if not sb_client: return "error: 未配置 Supabase"
+    
     try:
-        check_res = session.get(f"{api_url}?select=topic&limit=100", headers=HEADERS)
-        if check_res.status_code == 200:
-            existing_topics = [item['topic'] for item in check_res.json()]
-            if topic in existing_topics: return "exists"
-    except: pass
+        # 查重
+        check_res = sb_client.table("history").select("topic").limit(100).execute()
+        existing_topics = [item['topic'] for item in check_res.data]
+        if topic in existing_topics: return "exists"
+    except Exception as e: 
+        print(f"查重跳过: {e}")
         
     current_time = datetime.now().strftime("%Y-%m-%d %H:%M")
     payload = {
@@ -196,9 +197,10 @@ def save_to_supabase(topic: str, original_time: str, summary: str, url: str):
         "summary": f"**外媒发布时间：** {original_time}\n\n{summary}\n\n🔗 **原文链接:** {url}" if summary else f"**外媒发布时间：** {original_time}\n\n🔗 **原文链接:** {url}"
     }
     try:
-        res = session.post(api_url, headers=HEADERS, json=payload)
-        return "success" if res.status_code in [200, 201] else f"error: {res.text}"
-    except Exception as e: return f"error: {e}"
+        sb_client.table("history").insert(payload).execute()
+        return "success"
+    except Exception as e: 
+        return f"error: {e}"
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def translate_titles(titles_tuple):
@@ -292,7 +294,7 @@ def render_news_cards(result, tab_prefix=""):
                 if st.button("📥 存入情报库", key=btn_key_save, use_container_width=True):
                     saved_summary = st.session_state.get(f"summarized_{btn_key_full}", "")
                     with st.spinner("写入中..."):
-                        save_res = save_to_supabase(f"{title_zh} | {title_en}", time_str, saved_summary, url)
+                        save_res = save_to_history(f"{title_zh} | {title_en}", time_str, saved_summary, url)
                         if save_res == "success": st.success("✅ 已存入情报库！"); time.sleep(1); st.rerun()
                         elif save_res == "exists": st.warning("⚠️ 已在库中。")
                         else: st.error(f"❌ 失败: {save_res}")
@@ -333,7 +335,8 @@ def render_ai_news(data, show_similarity=False):
             if item.get("url"):
                 st.link_button("阅读原文", item["url"])
 
-# ================= 3. 侧边栏 =================
+
+# ================= 3. 侧边栏 (使用官方客户端读取) =================
 with st.sidebar:
     st.header("🔍 手动搜索（历史库）")
     keyword = st.text_input("输入历史库关键词", placeholder="例如：台海、俄乌")
@@ -341,15 +344,18 @@ with st.sidebar:
     st.header("☁️ 历史情报库")
     history_data = []
     
-    if not api_url or not supabase_key:
+    sb_client = get_supabase_client()
+    if not sb_client:
         st.warning("未配置 Supabase，无法读取历史库。")
     else:
         try:
-            res = session.get(f"{api_url}?select=*&order=time.desc", headers=HEADERS, timeout=10)
-            if res.status_code == 200: history_data = res.json()
-        except Exception as e: st.error(f"网络错误: {e}")
+            # 这里使用了官方客户端，不会再报 DNS 错误
+            res = sb_client.table("history").select("*").order("time", desc=True).limit(100).execute()
+            history_data = res.data
+        except Exception as e:
+            st.error(f"读取历史库失败: {e}")
 
-    if not history_data and api_url and supabase_key: 
+    if not history_data and sb_client: 
         st.info("暂无历史记录。")
     elif history_data:
         for item in history_data:
@@ -359,8 +365,11 @@ with st.sidebar:
                 st.markdown(f"**完整标题:** {topic_str}")
                 st.markdown(str(item.get("summary") or "无内容")[:500] + "...")
                 if st.button("🗑️ 删除", key=f"del_{item.get('id')}"):
-                    session.delete(f"{api_url}?id=eq.{item.get('id')}", headers=HEADERS)
-                    st.rerun()
+                    try:
+                        sb_client.table("history").delete().eq("id", item.get('id')).execute()
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"删除失败: {e}")
 
 # ================= 4. 页面主体 =================
 tab1, tab2, tab3, tab4 = st.tabs(["📊 情报指挥中心", "🎯 重点追踪 (你的关注)", "🌐 全球媒体实时搜索", "🛰️ AI 军政内参检索"])
@@ -436,7 +445,6 @@ with tab4:
         if not query_text.strip():
             st.warning("请输入检索词")
         else:
-            sb_client = get_supabase_client()
             if not sb_client:
                 st.error("未配置 Supabase，无法查询 news 表。")
             else:
@@ -453,7 +461,6 @@ with tab4:
                     else:
                         with st.spinner("AI 正在理解意图并计算相似度..."):
                             try:
-                                # fastembed 的调用方式
                                 embedding = list(model.embed([query_text]))[0].tolist()
                                 res = sb_client.rpc("match_news", {
                                     "query_embedding": embedding,
