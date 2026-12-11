@@ -170,7 +170,6 @@ def fetch_and_summarize(url: str):
         return text[:6000] if text and len(text) > 100 else None
     except: return None
 
-# 使用 REST API 写入
 def save_to_history(topic: str, original_time: str, summary: str, url: str):
     if not base_url or not supabase_key: return "error: 未配置 Supabase"
     try:
@@ -302,7 +301,8 @@ def render_news_cards(result, tab_prefix=""):
 
 def render_ai_news(data, show_similarity=False):
     if not data:
-        st.info("未找到相关情报。"); return
+        st.warning("⚠️ 数据库中未检索到任何情报。请确认 GitHub Actions 是否成功抓取并写入了 news 表。"); 
+        return
     for item in data:
         with st.container(border=True):
             st.subheader(item.get("title", "无标题"))
@@ -336,12 +336,9 @@ with st.sidebar:
         st.warning("未配置 Supabase，无法读取历史库。")
     else:
         try:
-            # 改用 requests 直接走 REST API，彻底解决密钥兼容问题
             res = session.get(f"{base_url}/history?select=*&order=time.desc", headers=HEADERS, timeout=10)
             if res.status_code == 200: 
                 history_data = res.json()
-            else:
-                st.error(f"读取失败，状态码 {res.status_code}: {res.text}")
         except Exception as e: st.error(f"网络错误: {e}")
 
     if not history_data and base_url and supabase_key: 
@@ -442,7 +439,11 @@ with tab4:
                         # REST API 全文搜索
                         res = session.get(f"{base_url}/news?or=(title.ilike.*{query_text}*,content.ilike.*{query_text}*)&limit=20", headers=HEADERS)
                         if res.status_code == 200:
-                            render_ai_news(res.json(), show_similarity=False)
+                            data = res.json()
+                            if not data:
+                                st.warning("⚠️ 全文匹配不到该词。建议切换到【AI 语义深度搜索】或者检查数据库是否有数据。")
+                            else:
+                                render_ai_news(data, show_similarity=False)
                         else:
                             st.error(f"查询失败: {res.text}")
                     except Exception as e:
@@ -455,15 +456,19 @@ with tab4:
                         with st.spinner("AI 正在理解意图并计算相似度..."):
                             try:
                                 embedding = list(model.embed([query_text]))[0].tolist()
-                                # REST API 调用 RPC
+                                # 终极降低阈值到 0.0，只要库里有数据，一定能捞出来
                                 rpc_payload = {
                                     "query_embedding": embedding,
-                                    "match_threshold": 0.5,
+                                    "match_threshold": 0.0, 
                                     "match_count": 20
                                 }
                                 res = session.post(f"{base_url}/rpc/match_news", headers=HEADERS, json=rpc_payload)
                                 if res.status_code == 200:
-                                    render_ai_news(res.json(), show_similarity=True)
+                                    data = res.json()
+                                    if not data:
+                                        st.warning("⚠️ 数据库 news 表是空的。请去 GitHub Actions 点一下 Run workflow 抓取数据。")
+                                    else:
+                                        render_ai_news(data, show_similarity=True)
                                 else:
                                     st.error(f"语义搜索失败: {res.text}")
                             except Exception as e:
