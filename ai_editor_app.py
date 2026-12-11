@@ -11,7 +11,6 @@ import json
 from datetime import datetime
 from openai import OpenAI
 
-from supabase import create_client
 from fastembed import TextEmbedding
 
 from requests.adapters import HTTPAdapter
@@ -51,30 +50,26 @@ except:
     wecom_webhook = ""
     deepseek_api_key = os.environ.get("DEEPSEEK_API_KEY", "")
 
-# 把 DeepSeek API Key 注入环境变量供 OpenAI 库使用
 if deepseek_api_key:
     os.environ["DEEPSEEK_API_KEY"] = deepseek_api_key
 
-# 【核心修复】极简、极度安全的 URL 解析，自动清理多余的空格和斜杠
+# 处理 URL，兼容 REST API
 clean_url = raw_url.rstrip('/')
 if clean_url.startswith("http"):
     domain = clean_url.replace("https://", "").replace("http://", "").split("/")[0]
-    real_url = f"https://{domain}" # 用于官方客户端
+    base_url = f"https://{domain}/rest/v1"
 else:
     domain = clean_url
-    real_url = f"https://{domain}" if domain else ""
+    base_url = f"https://{domain}/rest/v1" if domain else ""
 
-# 初始化官方 Supabase 客户端
-@st.cache_resource
-def get_supabase_client():
-    if not real_url or not supabase_key: return None
-    try:
-        return create_client(real_url, supabase_key)
-    except Exception as e:
-        print(f"客户端初始化失败: {e}")
-        return None
+# 构造 REST API 请求头（兼容 sb_ 开头的新密钥）
+HEADERS = {
+    "apikey": supabase_key,
+    "Authorization": f"Bearer {supabase_key}",
+    "Content-Type": "application/json",
+    "Prefer": "return=representation"
+}
 
-# 初始化轻量级向量模型
 @st.cache_resource(show_spinner=False)
 def get_embedding_model():
     try:
@@ -83,7 +78,6 @@ def get_embedding_model():
         print(f"模型加载失败: {e}")
         return None
 
-# 针对普通 requests（比如抓取新闻）的重试机制
 session = requests.Session()
 retries = Retry(total=3, backoff_factor=1, status_forcelist=[500, 502, 503, 504])
 session.mount('https://', HTTPAdapter(max_retries=retries))
@@ -118,7 +112,6 @@ def get_ai_client():
     ds_key = os.environ.get("DEEPSEEK_API_KEY")
     if ds_key:
         return OpenAI(api_key=ds_key, base_url="https://api.deepseek.com")
-    # 降级：如果没配 DeepSeek，尝试连本地 Ollama (仅本地电脑有效)
     return OpenAI(api_key="ollama", base_url="http://127.0.0.1:11434/v1")
 
 def get_model_name():
@@ -177,18 +170,15 @@ def fetch_and_summarize(url: str):
         return text[:6000] if text and len(text) > 100 else None
     except: return None
 
-# 【核心修复】完全重写保存逻辑，使用官方客户端
+# 使用 REST API 写入
 def save_to_history(topic: str, original_time: str, summary: str, url: str):
-    sb_client = get_supabase_client()
-    if not sb_client: return "error: 未配置 Supabase"
-    
+    if not base_url or not supabase_key: return "error: 未配置 Supabase"
     try:
-        # 查重
-        check_res = sb_client.table("history").select("topic").limit(100).execute()
-        existing_topics = [item['topic'] for item in check_res.data]
-        if topic in existing_topics: return "exists"
-    except Exception as e: 
-        print(f"查重跳过: {e}")
+        check_res = session.get(f"{base_url}/history?select=topic&limit=100", headers=HEADERS)
+        if check_res.status_code == 200:
+            existing_topics = [item['topic'] for item in check_res.json()]
+            if topic in existing_topics: return "exists"
+    except: pass
         
     current_time = datetime.now().strftime("%Y-%m-%d %H:%M")
     payload = {
@@ -197,10 +187,9 @@ def save_to_history(topic: str, original_time: str, summary: str, url: str):
         "summary": f"**外媒发布时间：** {original_time}\n\n{summary}\n\n🔗 **原文链接:** {url}" if summary else f"**外媒发布时间：** {original_time}\n\n🔗 **原文链接:** {url}"
     }
     try:
-        sb_client.table("history").insert(payload).execute()
-        return "success"
-    except Exception as e: 
-        return f"error: {e}"
+        res = session.post(f"{base_url}/history", headers=HEADERS, json=payload)
+        return "success" if res.status_code in [200, 201] else f"error: {res.text}"
+    except Exception as e: return f"error: {e}"
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def translate_titles(titles_tuple):
@@ -335,8 +324,7 @@ def render_ai_news(data, show_similarity=False):
             if item.get("url"):
                 st.link_button("阅读原文", item["url"])
 
-
-# ================= 3. 侧边栏 (使用官方客户端读取) =================
+# ================= 3. 侧边栏 =================
 with st.sidebar:
     st.header("🔍 手动搜索（历史库）")
     keyword = st.text_input("输入历史库关键词", placeholder="例如：台海、俄乌")
@@ -344,18 +332,19 @@ with st.sidebar:
     st.header("☁️ 历史情报库")
     history_data = []
     
-    sb_client = get_supabase_client()
-    if not sb_client:
+    if not base_url or not supabase_key:
         st.warning("未配置 Supabase，无法读取历史库。")
     else:
         try:
-            # 这里使用了官方客户端，不会再报 DNS 错误
-            res = sb_client.table("history").select("*").order("time", desc=True).limit(100).execute()
-            history_data = res.data
-        except Exception as e:
-            st.error(f"读取历史库失败: {e}")
+            # 改用 requests 直接走 REST API，彻底解决密钥兼容问题
+            res = session.get(f"{base_url}/history?select=*&order=time.desc", headers=HEADERS, timeout=10)
+            if res.status_code == 200: 
+                history_data = res.json()
+            else:
+                st.error(f"读取失败，状态码 {res.status_code}: {res.text}")
+        except Exception as e: st.error(f"网络错误: {e}")
 
-    if not history_data and sb_client: 
+    if not history_data and base_url and supabase_key: 
         st.info("暂无历史记录。")
     elif history_data:
         for item in history_data:
@@ -366,7 +355,7 @@ with st.sidebar:
                 st.markdown(str(item.get("summary") or "无内容")[:500] + "...")
                 if st.button("🗑️ 删除", key=f"del_{item.get('id')}"):
                     try:
-                        sb_client.table("history").delete().eq("id", item.get('id')).execute()
+                        session.delete(f"{base_url}/history?id=eq.{item.get('id')}", headers=HEADERS)
                         st.rerun()
                     except Exception as e:
                         st.error(f"删除失败: {e}")
@@ -445,13 +434,17 @@ with tab4:
         if not query_text.strip():
             st.warning("请输入检索词")
         else:
-            if not sb_client:
+            if not base_url:
                 st.error("未配置 Supabase，无法查询 news 表。")
             else:
                 if search_mode == "全文关键词匹配":
                     try:
-                        res = sb_client.table("news").select("*").or_(f"title.ilike.%{query_text}%,content.ilike.%{query_text}%").limit(20).execute()
-                        render_ai_news(res.data, show_similarity=False)
+                        # REST API 全文搜索
+                        res = session.get(f"{base_url}/news?or=(title.ilike.*{query_text}*,content.ilike.*{query_text}*)&limit=20", headers=HEADERS)
+                        if res.status_code == 200:
+                            render_ai_news(res.json(), show_similarity=False)
+                        else:
+                            st.error(f"查询失败: {res.text}")
                     except Exception as e:
                         st.error(f"查询失败: {e}")
                 else:
@@ -462,11 +455,16 @@ with tab4:
                         with st.spinner("AI 正在理解意图并计算相似度..."):
                             try:
                                 embedding = list(model.embed([query_text]))[0].tolist()
-                                res = sb_client.rpc("match_news", {
+                                # REST API 调用 RPC
+                                rpc_payload = {
                                     "query_embedding": embedding,
                                     "match_threshold": 0.5,
                                     "match_count": 20
-                                }).execute()
-                                render_ai_news(res.data, show_similarity=True)
+                                }
+                                res = session.post(f"{base_url}/rpc/match_news", headers=HEADERS, json=rpc_payload)
+                                if res.status_code == 200:
+                                    render_ai_news(res.json(), show_similarity=True)
+                                else:
+                                    st.error(f"语义搜索失败: {res.text}")
                             except Exception as e:
                                 st.error(f"语义搜索失败: {e}")
