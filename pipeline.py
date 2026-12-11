@@ -3,19 +3,32 @@ import time
 import json
 import requests
 from datetime import datetime
-from supabase import create_client
 from fastembed import TextEmbedding
 from openai import OpenAI
 
 # 1. 获取环境变量（由 GitHub Actions 自动注入）
-SUPABASE_URL = os.environ.get("SUPABASE_URL")
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
-DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY")
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
+DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "").strip()
 
 if not SUPABASE_URL or not SUPABASE_KEY:
     raise ValueError("❌ 缺少 SUPABASE_URL 或 SUPABASE_KEY 环境变量")
 
-client = create_client(SUPABASE_URL, SUPABASE_KEY)
+# 处理 URL
+clean_url = SUPABASE_URL.rstrip('/')
+if clean_url.startswith("http"):
+    domain = clean_url.replace("https://", "").replace("http://", "").split("/")[0]
+    base_url = f"https://{domain}/rest/v1"
+else:
+    base_url = f"https://{clean_url}/rest/v1"
+
+# 用 requests 原生请求头，完美兼容 sb_publishable_ 开头的密钥
+HEADERS = {
+    "apikey": SUPABASE_KEY,
+    "Authorization": f"Bearer {SUPABASE_KEY}",
+    "Content-Type": "application/json",
+    "Prefer": "return=representation"
+}
 
 # 2. 初始化轻量级向量模型
 print("⏳ 加载向量模型 fastembed...")
@@ -49,12 +62,14 @@ def generate_summary(title, content):
             temperature=0.3
         )
         return resp.choices[0].message.content.strip()
-    except:
+    except Exception as e:
+        print(f"⚠️ AI 摘要生成失败: {e}")
         return ""
 
 # 5. 主流程
 def run():
     articles = fetch_gdelt()
+    print(f"📦 获取到 {len(articles)} 条原始数据。")
     inserted = 0
     
     for art in articles:
@@ -63,10 +78,13 @@ def run():
         
         # 查重：简化的查重，只查标题
         try:
-            exist = client.table("news").select("id").eq("title", title).execute()
-            if exist.data:
+            check_url = f"{base_url}/news?title=eq.{requests.utils.quote(title)}"
+            check_res = requests.get(check_url, headers=HEADERS, timeout=10)
+            if check_res.status_code == 200 and check_res.json():
+                print(f"⏭️ 跳过重复: {title[:20]}...")
                 continue
-        except: pass
+        except Exception as e:
+            print(f"⚠️ 查重请求异常: {e}")
         
         print(f"📝 处理: {title[:20]}...")
         # 提取 384 维向量
@@ -87,11 +105,15 @@ def run():
         }
         
         try:
-            client.table("news").insert(payload).execute()
-            inserted += 1
-            print(f"  ✅ 入库成功")
+            # 使用 REST API 插入
+            res = requests.post(f"{base_url}/news", headers=HEADERS, json=payload, timeout=10)
+            if res.status_code in [200, 201]:
+                inserted += 1
+                print(f"  ✅ 入库成功")
+            else:
+                print(f"  ❌ 入库失败 (状态码 {res.status_code}): {res.text}")
         except Exception as e:
-            print(f"  ❌ 入库失败: {e}")
+            print(f"  ❌ 入库请求异常: {e}")
             
     print(f"🎉 任务完成，共入库 {inserted} 条。")
 
