@@ -8,6 +8,7 @@ import urllib.parse
 import trafilatura
 import altair as alt
 import json
+import re
 from datetime import datetime
 from openai import OpenAI
 
@@ -164,18 +165,28 @@ def analyze_sentiment(titles_tuple):
         return valid if len(valid) == len(titles_tuple) else ["中立"] * len(titles_tuple)
     except: return ["中立"] * len(titles_tuple)
 
-# 【核心修复】绕过付费墙，加入 Jina Reader 终极代理提取
+# 【终极修复】加入 Google News 真实链接解析 + Jina 代理 + 付费墙标记
 def fetch_and_summarize(url: str):
-    # 伪装成真实的浏览器
     headers = {
         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.5"
     }
     
-    # 1. 先尝试用原生的 trafilatura 提取
+    real_url = url
+    # 1. 尝试解析 Google News 的跳转链接
     try:
-        response = session.get(url, headers=headers, timeout=15)
+        if "news.google.com" in url:
+            res = session.get(url, headers=headers, timeout=10)
+            match = re.search(r'data-n-au="([^"]+)"', res.text)
+            if match:
+                real_url = match.group(1)
+    except:
+        pass
+
+    # 2. 尝试用 trafilatura 原生提取
+    try:
+        response = session.get(real_url, headers=headers, timeout=15)
         if response.status_code == 200:
             text = trafilatura.extract(response.text)
             if text and len(text) > 100:
@@ -183,17 +194,17 @@ def fetch_and_summarize(url: str):
     except Exception as e:
         print(f"原生提取失败: {e}")
 
-    # 2. 如果原生提取失败（遇到付费墙或反爬），使用 Jina Reader 代理提取
+    # 3. 尝试用 Jina Reader 代理突破
     try:
-        print("尝试使用 Jina Reader 代理抓取...")
-        jina_url = f"https://r.jina.ai/{url}"
+        jina_url = f"https://r.jina.ai/{real_url}"
         jina_res = session.get(jina_url, timeout=30)
         if jina_res.status_code == 200 and len(jina_res.text) > 100:
             return jina_res.text[:6000]
     except Exception as e:
         print(f"Jina 代理提取失败: {e}")
 
-    return None
+    # 4. 被付费墙彻底拦截
+    return "PAYWALL_BLOCKED"
 
 def save_to_history(topic: str, original_time: str, summary: str, url: str):
     if not base_url or not supabase_key: return "error: 未配置 Supabase"
@@ -297,10 +308,15 @@ def render_news_cards(result, tab_prefix=""):
                     if st.button("📄 全文总结", key=btn_key_full, use_container_width=True):
                         with st.spinner("总结中..."):
                             raw = fetch_and_summarize(url)
-                            if raw:
+                            if raw == "PAYWALL_BLOCKED":
+                                # 核心升级：如果抓不到，就让 AI 凭标题写情报推演
+                                st.session_state[f"summarized_{btn_key_full}"] = analyze_text(
+                                    f"以下是来自顶级外媒（如经济学人、华尔街日报）的新闻标题（因为付费墙无法抓取全文）：\n'{title_en}'\n\n请作为一名情报分析师，根据该标题，结合你已有的知识库，推测并输出这段新闻的背景、核心事实以及可能造成的影响。"
+                                )
+                            elif raw:
                                 st.session_state[f"summarized_{btn_key_full}"] = analyze_text(f"请阅读并总结核心事实：\n{raw}")
                             else:
-                                st.session_state[f"summarized_{btn_key_full}"] = "⚠️ 无法提取正文（可能被付费墙拦截）。"
+                                st.session_state[f"summarized_{btn_key_full}"] = "⚠️ 网络异常，暂时无法获取内容。"
             
             with col3:
                 btn_key_save = f"save_{tab_prefix}_{i}_{hash(url)}"
