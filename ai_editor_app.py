@@ -134,18 +134,20 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
     except Exception as e:
         return f"⚠️ AI 分析失败，请检查 API 配置。错误: {e}"
 
+# 【新增】多源交叉验证函数 (增强容错)
 def analyze_multi_source(topic: str, articles: list):
     if not articles:
-        return "未找到足够的相关报道进行交叉验证。"
+        return "⚠️ 未找到足够的相关报道进行交叉验证。"
         
     prompt = f"你是一个高级开源情报（OSINT）分析师。我们正在对事件《{topic}》进行多源交叉验证。以下是来自不同媒体的报道标题：\n\n"
     for i, art in enumerate(articles[:5], 1): 
-        prompt += f"{i}. 来源：{art['title'].split(' - ')[-1]} | 标题：{art['title']}\n"
+        title = art.get('title', '无标题')
+        prompt += f"{i}. 来源：{title.split(' - ')[-1]} | 标题：{title}\n"
         
     prompt += """
     请基于这些报道，输出一份专业的【多源情报研判报告】，要求包含以下三部分：
     1. **共识点**：这些媒体都确认了哪些核心事实？
-    2. **分歧与细节差异**：各方在措辞、侧重点上有何不同？（注意识别是否有一方刻意隐瞒或夸大）
+    2. **分歧与细节差异**：各方在措辞、侧重点上有何不同？
     3. **信息战倾向研判**：结合媒体背景，预测其传达的潜在政治/战略意图。
     """
     
@@ -154,11 +156,12 @@ def analyze_multi_source(topic: str, articles: list):
         resp = client.chat.completions.create(
             model=get_model_name(),
             messages=[{"role": "system", "content": "你是一名资深的情报研判专家。"}, {"role": "user", "content": prompt}],
-            temperature=0.2
+            temperature=0.2,
+            timeout=30
         )
         return resp.choices[0].message.content
     except Exception as e:
-        return f"研判失败: {e}"
+        return f"⚠️ 大模型研判超时或失败: {e}"
 
 def send_to_wecom(title_zh, title_en, url):
     if not wecom_webhook: return "未配置企业微信 Webhook"
@@ -261,7 +264,12 @@ def fetch_google_news(keyword: str, max_records: int = 20):
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(keyword)}&hl=en-US&gl=US&ceid=US:en"
     try:
         res = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-        if not res.text.strip().startswith("<?xml") and "<rss" not in res.text[:100]:
+        # 【核心修复】双重校验，防止解析非 XML 内容崩溃
+        if res.status_code != 200:
+            return []
+        text_content = res.text.strip()
+        if not text_content.startswith("<?xml") and "<rss" not in text_content[:100]:
+            print(f"Google News 返回了非 XML 内容，跳过解析。")
             return []
             
         root = ET.fromstring(res.content)
@@ -365,19 +373,15 @@ def render_ai_news(data, show_similarity=False):
         return
     for item in data:
         with st.container(border=True):
-            # 【核心修改】自动翻译标题
             title_en = item.get("title", "无标题")
-            # 借用已有的翻译缓存函数，把单个标题包在 tuple 里传进去
             title_zh = translate_titles((title_en,))[0] 
             
-            # 显示中文标题为主，英文原标作为副标题
             st.subheader(title_zh)
             st.caption(f"英文原标：{title_en}")
             
             sim_text = f" | 🎯 匹配度: {item['similarity']*100:.1f}%" if show_similarity and "similarity" in item else ""
             st.caption(f"🏢 {item.get('source', '未知')} | 🕒 {str(item.get('published_at', ''))[:16]}{sim_text}")
             
-            # 正文部分由于大都是英文，这里只截取前段展示
             st.write(f"{item.get('content', '')[:250]}...")
             
             if item.get("summary"):
@@ -398,13 +402,19 @@ def render_ai_news(data, show_similarity=False):
             with c2:
                 btn_key_cross = f"cross_{hash(item.get('title', ''))}"
                 if st.button("🕵️‍♂️ 多源交叉验证", key=btn_key_cross, use_container_width=True, type="primary"):
+                    # 【核心修复】把多源验证的过程完全包裹在 Try 里面，防止页面崩溃
                     with st.spinner("正在检索全球各大媒体并比对..."):
-                        clean_topic = re.sub(r'[^\w\s]', '', item.get("title", "").split(" - ")[0])
-                        related_news = fetch_google_news(clean_topic, max_records=5)
-                        if related_news:
-                            st.session_state[btn_key_cross] = analyze_multi_source(clean_topic, related_news)
-                        else:
-                            st.session_state[btn_key_cross] = "❌ 没有找到其他媒体对此事件的报道，或网络超时。"
+                        try:
+                            clean_topic = re.sub(r'[^\w\s]', '', item.get("title", "").split(" - ")[0])
+                            related_news = fetch_google_news(clean_topic, max_records=5)
+                            
+                            if related_news and len(related_news) > 0:
+                                result = analyze_multi_source(clean_topic, related_news)
+                                st.session_state[btn_key_cross] = result
+                            else:
+                                st.session_state[btn_key_cross] = "⚠️ 没有找到其他媒体对此事件的报道（可能太偏门或网络请求被拦截）。"
+                        except Exception as e:
+                            st.session_state[btn_key_cross] = f"❌ 验证过程发生异常: {e}"
 
             if btn_key_cross in st.session_state:
                 with st.container(border=True):
