@@ -70,10 +70,11 @@ HEADERS = {
     "Prefer": "return=representation"
 }
 
+# 【核心修改点】：这里换成了支持中英文的多语言模型！
 @st.cache_resource(show_spinner=False)
 def get_embedding_model():
     try:
-        return TextEmbedding(model_name="sentence-transformers/all-MiniLM-L6-v2")
+        return TextEmbedding(model_name="intfloat/multilingual-e5-small")
     except Exception as e:
         print(f"模型加载失败: {e}")
         return None
@@ -425,7 +426,7 @@ with tab4:
     st.write("这里的数据来自我们最新打造的高质量新闻抓取管道，支持**语义级搜索**、**AI 智能摘要**和**实体标签提取**。")
     
     search_mode = st.radio("搜索模式", ["全文关键词匹配", "AI 语义深度搜索"], horizontal=True)
-    query_text = st.text_input("输入检索词", placeholder="例如：俄罗斯在远东的军事调动")
+    query_text = st.text_input("输入检索词", placeholder="例如：俄罗斯在远东的军事调动、无人机、海军")
     
     if st.button("🚀 开始搜索", type="primary"):
         if not query_text.strip():
@@ -436,12 +437,11 @@ with tab4:
             else:
                 if search_mode == "全文关键词匹配":
                     try:
-                        # REST API 全文搜索
                         res = session.get(f"{base_url}/news?or=(title.ilike.*{query_text}*,content.ilike.*{query_text}*)&limit=20", headers=HEADERS)
                         if res.status_code == 200:
                             data = res.json()
                             if not data:
-                                st.warning("⚠️ 全文匹配不到该词。建议切换到【AI 语义深度搜索】或者检查数据库是否有数据。")
+                                st.warning("⚠️ 全文匹配不到该词。建议切换到【AI 语义深度搜索】。")
                             else:
                                 render_ai_news(data, show_similarity=False)
                         else:
@@ -456,17 +456,17 @@ with tab4:
                         with st.spinner("AI 正在理解意图并计算相似度..."):
                             try:
                                 embedding = list(model.embed([query_text]))[0].tolist()
-                                # 终极降低阈值到 0.0，只要库里有数据，一定能捞出来
+                                # 将阈值设为 0.5，过滤掉完全不相关的结果，保留相似内容
                                 rpc_payload = {
                                     "query_embedding": embedding,
-                                    "match_threshold": 0.0, 
+                                    "match_threshold": 0.5, 
                                     "match_count": 20
                                 }
                                 res = session.post(f"{base_url}/rpc/match_news", headers=HEADERS, json=rpc_payload)
                                 if res.status_code == 200:
                                     data = res.json()
                                     if not data:
-                                        st.warning("⚠️ 数据库 news 表是空的。请去 GitHub Actions 点一下 Run workflow 抓取数据。")
+                                        st.warning("⚠️ 数据库 news 表是空的，或者相似度未达到 0.5。请去 GitHub Actions 抓取数据。")
                                     else:
                                         render_ai_news(data, show_similarity=True)
                                 else:
