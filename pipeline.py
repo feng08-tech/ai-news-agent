@@ -7,6 +7,7 @@ from datetime import datetime
 from fastembed import TextEmbedding
 from openai import OpenAI
 
+# 1. 获取环境变量
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "").strip()
@@ -28,10 +29,11 @@ HEADERS = {
     "Prefer": "return=representation"
 }
 
-# 【重点修改】：换成了支持中英文的多语言模型
-print("⏳ 加载多语言向量模型 fastembed...")
-model = TextEmbedding(model_name="intfloat/multilingual-e5-small")
+# 2. 初始化向量模型（已替换为官方支持的多语言模型）
+print("⏳ 加载多语言向量模型...")
+model = TextEmbedding(model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
 
+# 3. 抓取 Google News RSS
 def fetch_google_news():
     keyword = "military exercise OR defense OR navy"
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(keyword)}&hl=en-US&gl=US&ceid=US:en"
@@ -61,6 +63,7 @@ def fetch_google_news():
         print(f"❌ 抓取失败: {e}")
         return []
 
+# 4. 调用 AI 生成摘要
 def generate_summary(title, content):
     if not DEEPSEEK_API_KEY:
         return ""
@@ -77,6 +80,7 @@ def generate_summary(title, content):
     except Exception as e:
         return ""
 
+# 5. 主流程
 def run():
     articles = fetch_google_news()
     print(f"📦 获取到 {len(articles)} 条原始数据。")
