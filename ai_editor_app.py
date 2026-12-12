@@ -8,7 +8,7 @@ import urllib.parse
 import trafilatura
 import altair as alt
 import json
-import re
+import re  # 新增正则库，用于清洗特殊字符
 from datetime import datetime
 from openai import OpenAI
 
@@ -134,13 +134,13 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
     except Exception as e:
         return f"⚠️ AI 分析失败，请检查 API 配置。错误: {e}"
 
-# 【新增】多源交叉验证函数
+# 多源交叉验证函数
 def analyze_multi_source(topic: str, articles: list):
     if not articles:
         return "未找到足够的相关报道进行交叉验证。"
         
     prompt = f"你是一个高级开源情报（OSINT）分析师。我们正在对事件《{topic}》进行多源交叉验证。以下是来自不同媒体的报道标题：\n\n"
-    for i, art in enumerate(articles[:5], 1): # 最多取前5篇
+    for i, art in enumerate(articles[:5], 1): 
         prompt += f"{i}. 来源：{art['title'].split(' - ')[-1]} | 标题：{art['title']}\n"
         
     prompt += """
@@ -262,6 +262,10 @@ def fetch_google_news(keyword: str, max_records: int = 20):
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(keyword)}&hl=en-US&gl=US&ceid=US:en"
     try:
         res = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+        # 增加严格容错，防止返回非 XML 内容导致崩溃
+        if not res.text.strip().startswith("<?xml") and "<rss" not in res.text[:100]:
+            return []
+            
         root = ET.fromstring(res.content)
         articles = []
         for item in root.findall(".//item"):
@@ -270,7 +274,9 @@ def fetch_google_news(keyword: str, max_records: int = 20):
             except: formatted_time = pub_date
             articles.append({"title": item.findtext("title"), "url": item.findtext("link"), "seendate": formatted_time})
         return articles[:max_records]
-    except Exception as e: return {"error": f"请求失败: {e}。"}
+    except Exception as e: 
+        print(f"Google News 解析失败: {e}")
+        return []
 
 def render_news_cards(result, tab_prefix=""):
     if isinstance(result, dict) and "error" in result:
@@ -355,7 +361,6 @@ def render_news_cards(result, tab_prefix=""):
             if f"summarized_{btn_key_full}" in st.session_state:
                 st.info(st.session_state[f"summarized_{btn_key_full}"])
 
-# 【升级】AI 内参卡片，加入了多源交叉验证按钮
 def render_ai_news(data, show_similarity=False):
     if not data:
         st.warning("⚠️ 数据库中未检索到任何情报。请确认 GitHub Actions 是否成功抓取并写入了 news 表。"); 
@@ -378,25 +383,22 @@ def render_ai_news(data, show_similarity=False):
                         st.markdown(tags_html, unsafe_allow_html=True)
                 except: pass
             
-            # 底部按钮区
             c1, c2 = st.columns([1, 1])
             with c1:
                 if item.get("url"):
                     st.link_button("🔗 阅读原文", item["url"], use_container_width=True)
             with c2:
-                # 【新增】多源交叉验证按钮
                 btn_key_cross = f"cross_{hash(item.get('title', ''))}"
                 if st.button("🕵️‍♂️ 多源交叉验证", key=btn_key_cross, use_container_width=True, type="primary"):
-                    with st.spinner("正在检索全球各大媒体对此事件的报道并进行比对..."):
-                        # 提取核心关键词去搜索
-                        clean_topic = item.get("title", "").split(" - ")[0] 
+                    with st.spinner("正在检索全球各大媒体并比对..."):
+                        # 【核心修复】使用正则表达式，只保留中英文字母和数字，彻底过滤特殊标点，防止网址解析崩溃
+                        clean_topic = re.sub(r'[^\w\s]', '', item.get("title", "").split(" - ")[0])
                         related_news = fetch_google_news(clean_topic, max_records=5)
-                        if isinstance(related_news, list):
+                        if related_news:
                             st.session_state[btn_key_cross] = analyze_multi_source(clean_topic, related_news)
                         else:
-                            st.session_state[btn_key_cross] = "❌ 检索相关报道失败，网络超时。"
+                            st.session_state[btn_key_cross] = "❌ 没有找到其他媒体对此事件的报道，或网络超时。"
 
-            # 显示多源验证结果
             if btn_key_cross in st.session_state:
                 with st.container(border=True):
                     st.markdown("### 📊 多源情报交叉验证报告")
