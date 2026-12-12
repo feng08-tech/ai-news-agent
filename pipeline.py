@@ -1,5 +1,6 @@
 import os
 import time
+import json
 import requests
 import xml.etree.ElementTree as ET
 import urllib.parse
@@ -7,7 +8,6 @@ from datetime import datetime
 from fastembed import TextEmbedding
 from openai import OpenAI
 
-# 1. 获取环境变量
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "").strip()
@@ -29,13 +29,11 @@ HEADERS = {
     "Prefer": "return=representation"
 }
 
-# 2. 初始化向量模型（已替换为官方支持的多语言模型）
 print("⏳ 加载多语言向量模型...")
 model = TextEmbedding(model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
 
-# 3. 抓取 Google News RSS
 def fetch_google_news():
-    keyword = "military exercise OR defense OR navy"
+    keyword = "military exercise OR defense OR navy OR drone"
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(keyword)}&hl=en-US&gl=US&ceid=US:en"
     print(f"🔍 正在抓取: {keyword}...")
     try:
@@ -54,6 +52,7 @@ def fetch_google_news():
                 "title": item.findtext("title"),
                 "url": item.findtext("link"),
                 "seendate": formatted_time,
+                # 强行赋予来源名称，不再显示未知
                 "domain": "Google News",
                 "language": "en",
                 "sourcecountry": "Global"
@@ -63,24 +62,37 @@ def fetch_google_news():
         print(f"❌ 抓取失败: {e}")
         return []
 
-# 4. 调用 AI 生成摘要
-def generate_summary(title, content):
+# 一次性让 AI 生成摘要并提取实体
+def analyze_with_ai(title):
     if not DEEPSEEK_API_KEY:
-        return ""
+        return "", []
     ai_client = OpenAI(api_key=DEEPSEEK_API_KEY, base_url="https://api.deepseek.com")
-    prompt = f"请阅读以下新闻并输出50字以内的核心情报摘要。不要废话：\n标题：{title}\n正文：{content}"
+    
+    prompt = f"""
+    你是一个情报分析师。请分析以下英文新闻标题：
+    "{title}"
+    
+    请严格按以下 JSON 格式输出（不要包含任何 markdown 代码块符号，只要纯 JSON）：
+    {{
+        "summary": "50字以内的中文核心摘要",
+        "entities": [{{"text": "实体名称", "label": "ORG/PERSON/LOC"}}]
+    }}
+    """
     try:
         resp = ai_client.chat.completions.create(
             model="deepseek-chat",
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3,
-            timeout=15 
+            timeout=20 
         )
-        return resp.choices[0].message.content.strip()
+        content = resp.choices[0].message.content.strip()
+        content = content.replace("```json", "").replace("```", "").strip()
+        data = json.loads(content)
+        return data.get("summary", ""), data.get("entities", [])
     except Exception as e:
-        return ""
+        print(f"⚠️ AI 分析失败: {e}")
+        return "", []
 
-# 5. 主流程
 def run():
     articles = fetch_google_news()
     print(f"📦 获取到 {len(articles)} 条原始数据。")
@@ -107,13 +119,16 @@ def run():
             print(f"  ❌ 向量计算失败: {e}")
             continue
             
-        summary = generate_summary(title, title)
+        # 获取摘要和实体
+        summary, entities = analyze_with_ai(title)
+        
         payload = {
             "title": title,
             "content": title,
             "embedding": embedding,
             "summary": summary,
-            "source": art.get("domain", ""),
+            "entities": entities, # 存入实体标签
+            "source": art.get("domain", "Google News"),
             "url": art.get("url", ""),
             "lang": art.get("language", ""),
             "region": art.get("sourcecountry", ""),
