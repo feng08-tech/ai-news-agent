@@ -1,6 +1,5 @@
 import os
 import time
-import json
 import requests
 import xml.etree.ElementTree as ET
 import urllib.parse
@@ -8,6 +7,7 @@ from datetime import datetime
 from fastembed import TextEmbedding
 from openai import OpenAI
 
+# 1. 获取环境变量
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "").strip()
@@ -32,8 +32,10 @@ HEADERS = {
 print("⏳ 加载多语言向量模型...")
 model = TextEmbedding(model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
 
+# 3. 抓取 Google News RSS
 def fetch_google_news():
-    keyword = "military exercise OR defense OR navy OR drone"
+    # 【核心修改】把关键词改成了伊朗相关的
+    keyword = "Iran OR IRGC OR Tehran OR military exercise"
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(keyword)}&hl=en-US&gl=US&ceid=US:en"
     print(f"🔍 正在抓取: {keyword}...")
     try:
@@ -52,7 +54,6 @@ def fetch_google_news():
                 "title": item.findtext("title"),
                 "url": item.findtext("link"),
                 "seendate": formatted_time,
-                # 强行赋予来源名称，不再显示未知
                 "domain": "Google News",
                 "language": "en",
                 "sourcecountry": "Global"
@@ -62,10 +63,10 @@ def fetch_google_news():
         print(f"❌ 抓取失败: {e}")
         return []
 
-# 一次性让 AI 生成摘要并提取实体
+# 4. 调用 AI 生成摘要
 def analyze_with_ai(title):
     if not DEEPSEEK_API_KEY:
-        return "", []
+        return "未配置 DeepSeek Key", []
     ai_client = OpenAI(api_key=DEEPSEEK_API_KEY, base_url="https://api.deepseek.com")
     
     prompt = f"""
@@ -87,12 +88,14 @@ def analyze_with_ai(title):
         )
         content = resp.choices[0].message.content.strip()
         content = content.replace("```json", "").replace("```", "").strip()
+        import json
         data = json.loads(content)
         return data.get("summary", ""), data.get("entities", [])
     except Exception as e:
         print(f"⚠️ AI 分析失败: {e}")
-        return "", []
+        return "AI 分析超时或失败", []
 
+# 5. 主流程
 def run():
     articles = fetch_google_news()
     print(f"📦 获取到 {len(articles)} 条原始数据。")
@@ -119,7 +122,6 @@ def run():
             print(f"  ❌ 向量计算失败: {e}")
             continue
             
-        # 获取摘要和实体
         summary, entities = analyze_with_ai(title)
         
         payload = {
@@ -127,8 +129,8 @@ def run():
             "content": title,
             "embedding": embedding,
             "summary": summary,
-            "entities": entities, # 存入实体标签
-            "source": art.get("domain", "Google News"),
+            "entities": entities, 
+            "source": art.get("domain") or "Google News",
             "url": art.get("url", ""),
             "lang": art.get("language", ""),
             "region": art.get("sourcecountry", ""),
