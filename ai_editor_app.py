@@ -8,7 +8,7 @@ import urllib.parse
 import trafilatura
 import altair as alt
 import json
-import re  # 新增正则库，用于清洗特殊字符
+import re
 from datetime import datetime
 from openai import OpenAI
 
@@ -134,7 +134,6 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
     except Exception as e:
         return f"⚠️ AI 分析失败，请检查 API 配置。错误: {e}"
 
-# 多源交叉验证函数
 def analyze_multi_source(topic: str, articles: list):
     if not articles:
         return "未找到足够的相关报道进行交叉验证。"
@@ -262,7 +261,6 @@ def fetch_google_news(keyword: str, max_records: int = 20):
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(keyword)}&hl=en-US&gl=US&ceid=US:en"
     try:
         res = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-        # 增加严格容错，防止返回非 XML 内容导致崩溃
         if not res.text.strip().startswith("<?xml") and "<rss" not in res.text[:100]:
             return []
             
@@ -367,9 +365,19 @@ def render_ai_news(data, show_similarity=False):
         return
     for item in data:
         with st.container(border=True):
-            st.subheader(item.get("title", "无标题"))
+            # 【核心修改】自动翻译标题
+            title_en = item.get("title", "无标题")
+            # 借用已有的翻译缓存函数，把单个标题包在 tuple 里传进去
+            title_zh = translate_titles((title_en,))[0] 
+            
+            # 显示中文标题为主，英文原标作为副标题
+            st.subheader(title_zh)
+            st.caption(f"英文原标：{title_en}")
+            
             sim_text = f" | 🎯 匹配度: {item['similarity']*100:.1f}%" if show_similarity and "similarity" in item else ""
             st.caption(f"🏢 {item.get('source', '未知')} | 🕒 {str(item.get('published_at', ''))[:16]}{sim_text}")
+            
+            # 正文部分由于大都是英文，这里只截取前段展示
             st.write(f"{item.get('content', '')[:250]}...")
             
             if item.get("summary"):
@@ -391,7 +399,6 @@ def render_ai_news(data, show_similarity=False):
                 btn_key_cross = f"cross_{hash(item.get('title', ''))}"
                 if st.button("🕵️‍♂️ 多源交叉验证", key=btn_key_cross, use_container_width=True, type="primary"):
                     with st.spinner("正在检索全球各大媒体并比对..."):
-                        # 【核心修复】使用正则表达式，只保留中英文字母和数字，彻底过滤特殊标点，防止网址解析崩溃
                         clean_topic = re.sub(r'[^\w\s]', '', item.get("title", "").split(" - ")[0])
                         related_news = fetch_google_news(clean_topic, max_records=5)
                         if related_news:
