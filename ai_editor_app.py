@@ -53,7 +53,6 @@ except:
 if deepseek_api_key:
     os.environ["DEEPSEEK_API_KEY"] = deepseek_api_key
 
-# 处理 URL，兼容 REST API
 clean_url = raw_url.rstrip('/')
 if clean_url.startswith("http"):
     domain = clean_url.replace("https://", "").replace("http://", "").split("/")[0]
@@ -62,7 +61,6 @@ else:
     domain = clean_url
     base_url = f"https://{domain}/rest/v1" if domain else ""
 
-# 构造 REST API 请求头（兼容 sb_ 开头的新密钥）
 HEADERS = {
     "apikey": supabase_key,
     "Authorization": f"Bearer {supabase_key}",
@@ -70,11 +68,11 @@ HEADERS = {
     "Prefer": "return=representation"
 }
 
-# 【核心修改点】：这里换成了支持中英文的多语言模型！
+# 【核心修改点】：换成了官方支持的多语言模型！
 @st.cache_resource(show_spinner=False)
 def get_embedding_model():
     try:
-        return TextEmbedding(model_name="intfloat/multilingual-e5-small")
+        return TextEmbedding(model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
     except Exception as e:
         print(f"模型加载失败: {e}")
         return None
@@ -456,7 +454,6 @@ with tab4:
                         with st.spinner("AI 正在理解意图并计算相似度..."):
                             try:
                                 embedding = list(model.embed([query_text]))[0].tolist()
-                                # 将阈值设为 0.5，过滤掉完全不相关的结果，保留相似内容
                                 rpc_payload = {
                                     "query_embedding": embedding,
                                     "match_threshold": 0.5, 
