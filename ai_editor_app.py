@@ -201,7 +201,7 @@ def fetch_and_summarize(url: str):
 @st.cache_data(ttl=3600, show_spinner=False)
 def translate_titles(titles_tuple):
     if not titles_tuple: return list(titles_tuple)
-    prompt = "请将以下英文新闻标题翻译成中文。严格按行返回翻译结果，只输出纯文本。\n\n"
+    prompt = "请将以下英文新闻标题或实体词翻译成中文。严格按行返回翻译结果，只输出纯文本。如果已经是中文，请原样返回。\n\n"
     for t in titles_tuple: prompt += f"{t}\n"
     try:
         client = get_ai_client()
@@ -297,7 +297,14 @@ with tab1:
                 all_entities.extend([item['text'] for item in ents if item['label'] in ['LOC', 'ORG', 'PERSON']])
             except: pass
         top_entity = pd.Series(all_entities).value_counts().index[0] if all_entities else "无"
-        col3.metric("当前热点实体", top_entity)
+        
+        # 对 Top 1 实体进行翻译
+        if top_entity != "无":
+            top_entity_zh = translate_titles((top_entity,))[0]
+        else:
+            top_entity_zh = "无"
+            
+        col3.metric("当前热点实体", top_entity_zh)
         
         today = datetime.now().strftime("%Y-%m-%d")
         today_count = len(df_all[df_all['published_at'].astype(str).str.contains(today, na=False)]) if 'published_at' in df_all else 0
@@ -315,7 +322,9 @@ with tab1:
                 df_trend['date'] = pd.to_datetime(df_trend['published_at'], errors='coerce').dt.date
                 trend_data = df_trend.groupby('date').size().reset_index(name='数量')
                 fig_line = px.area(trend_data, x='date', y='数量', color_discrete_sequence=['#3b82f6'])
-                fig_line.update_layout(margin=dict(l=0, r=0, t=10, b=0), height=250)
+                # 汉化悬浮提示
+                fig_line.update_traces(hovertemplate="日期: %{x}<br>情报数: %{y}<extra></extra>")
+                fig_line.update_layout(margin=dict(l=0, r=0, t=10, b=0), height=250, xaxis_title="日期", yaxis_title="情报数量")
                 st.plotly_chart(fig_line, use_container_width=True)
                 
         with c_right:
@@ -324,18 +333,33 @@ with tab1:
                 source_data = df_all['source'].value_counts().head(5).reset_index()
                 source_data.columns = ['信源', '数量']
                 fig_pie = px.pie(source_data, names='信源', values='数量', hole=0.4)
-                fig_pie.update_layout(margin=dict(l=0, r=0, t=10, b=0), height=250)
+                fig_pie.update_traces(hovertemplate="信源: %{label}<br>数量: %{value}<extra></extra>")
+                fig_pie.update_layout(margin=dict(l=0, r=0, t=10, b=0), height=250, legend_title="信源")
                 st.plotly_chart(fig_pie, use_container_width=True)
 
         st.divider()
         
-        # 底部：高频实体 TOP 10 柱状图
+        # 底部：高频实体 TOP 10 柱状图（全中文汉化版）
         st.markdown("**🔥 高频热词（机构/地点/人物）**")
         if all_entities:
             entity_counts = pd.Series(all_entities).value_counts().head(10).reset_index()
             entity_counts.columns = ['实体', '出现次数']
+            
+            # 【核心升级】把 X 轴的实体批量翻译成中文
+            raw_ents = entity_counts['实体'].tolist()
+            trans_ents = translate_titles(tuple(raw_ents))
+            entity_counts['实体'] = trans_ents # 替换为中文
+            
             fig_bar = px.bar(entity_counts, x='实体', y='出现次数', color='出现次数', color_continuous_scale='Blues')
-            fig_bar.update_layout(margin=dict(l=0, r=0, t=10, b=0), height=300)
+            # 汉化悬浮提示框
+            fig_bar.update_traces(hovertemplate="<b>%{x}</b><br>出现次数: %{y}<extra></extra>")
+            fig_bar.update_layout(
+                margin=dict(l=0, r=0, t=10, b=0), 
+                height=300, 
+                xaxis_title="实体热词", 
+                yaxis_title="提及次数",
+                coloraxis_colorbar=dict(title="次数")
+            )
             st.plotly_chart(fig_bar, use_container_width=True)
         else:
             st.info("暂未提取到实体数据。")
@@ -343,7 +367,6 @@ with tab1:
         st.divider()
         st.subheader("📄 历史情报内参库")
         
-        # 模拟出之前的“每日内参”和“外媒快讯”
         try:
             res_history = session.get(f"{base_url}/history?select=*&order=time.desc", headers=HEADERS, timeout=10)
             history_data = res_history.json() if res_history.status_code == 200 else []
