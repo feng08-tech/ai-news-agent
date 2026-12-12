@@ -12,7 +12,7 @@ import json
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-WECOM_WEBHOOK = os.environ.get("WECOM_WEBHOOK", "").strip() # 获取微信webhook
+WECOM_WEBHOOK = os.environ.get("WECOM_WEBHOOK", "").strip() 
 
 if not SUPABASE_URL or not SUPABASE_KEY:
     raise ValueError("❌ 缺少 SUPABASE_URL 或 SUPABASE_KEY 环境变量")
@@ -57,6 +57,7 @@ def fetch_google_news():
             })
         return articles
     except Exception as e:
+        print(f"❌ 抓取失败: {e}")
         return []
 
 def analyze_with_ai(title):
@@ -72,17 +73,23 @@ def analyze_with_ai(title):
         content = resp.choices[0].message.content.strip().replace("```json", "").replace("```", "").strip()
         data = json.loads(content)
         return data.get("summary", ""), data.get("entities", [])
-    except: return "", []
+    except Exception as e:
+        print(f"⚠️ AI 分析失败: {e}")
+        return "", []
 
-# 【新增】生成每日早报并推送
+# 生成每日早报并推送
 def generate_and_push_daily_report(articles):
+    print("-" * 30)
+    print("进入早报生成与推送流程...")
+    
     if not WECOM_WEBHOOK:
-        print("⚠️ 未配置 WECOM_WEBHOOK，跳过微信推送。")
+        print("❌ 警告：未获取到 WECOM_WEBHOOK，请检查 GitHub Secrets 配置！")
         return
     if not articles:
+        print("⚠️ 警告：今天没有新入库的文章，跳过推送。")
         return
 
-    print("📝 正在生成每日情报早报...")
+    print(f"📝 正在调用 AI 撰写早报 (基于 {len(articles)} 条新新闻)...")
     ai_client = OpenAI(api_key=DEEPSEEK_API_KEY, base_url="https://api.deepseek.com")
     
     news_text = "\n".join([f"- {art['title']}" for art in articles[:10]])
@@ -95,18 +102,31 @@ def generate_and_push_daily_report(articles):
             temperature=0.4, timeout=30
         )
         report_text = resp.choices[0].message.content
-        
-        # 推送到企业微信
-        payload = {
-            "msgtype": "markdown",
-            "markdown": {
-                "content": f"### 📅 全球军政每日内参 ({datetime.now().strftime('%Y-%m-%d')})\n\n{report_text}"
-            }
-        }
-        requests.post(WECOM_WEBHOOK, json=payload, timeout=10)
-        print("✅ 每日早报已推送到企业微信！")
     except Exception as e:
-        print(f"❌ 生成或推送早报失败: {e}")
+        print(f"❌ 大模型生成早报失败: {e}")
+        return
+        
+    # 【防拒收修复】限制长度，防止超过企业微信的 2048 字节限制
+    if len(report_text) > 1000:
+        report_text = report_text[:1000] + "\n\n...(内容过长已截断)"
+    
+    payload = {
+        "msgtype": "markdown",
+        "markdown": {
+            "content": f"### 📅 全球军政内参 ({datetime.now().strftime('%Y-%m-%d')})\n\n{report_text}"
+        }
+    }
+    
+    try:
+        print("📤 正在向企业微信发送请求...")
+        res = requests.post(WECOM_WEBHOOK, json=payload, timeout=10)
+        res_json = res.json()
+        if res_json.get("errcode") == 0:
+            print("✅ 每日早报已成功推送到企业微信！")
+        else:
+            print(f"❌ 企业微信接口报错: {res.text}")
+    except Exception as e:
+        print(f"❌ 推送网络异常: {e}")
 
 def run():
     articles = fetch_google_news()
@@ -143,14 +163,13 @@ def run():
             res = requests.post(f"{base_url}/news", headers=HEADERS, json=payload, timeout=10)
             if res.status_code in [200, 201]:
                 inserted += 1
-                new_articles.append(art) # 记录今天抓取的新文章
+                new_articles.append(art)
         except: pass
             
     print(f"🎉 任务完成，共入库 {inserted} 条。")
     
     # 触发早报生成
-    if new_articles:
-        generate_and_push_daily_report(new_articles)
+    generate_and_push_daily_report(new_articles)
 
 if __name__ == "__main__":
     run()
