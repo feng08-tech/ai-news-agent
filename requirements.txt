@@ -9,3 +9,4 @@ openai
 pydeck
 altair
 fastembed
+plotly
