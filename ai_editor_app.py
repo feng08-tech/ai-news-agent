@@ -13,7 +13,6 @@ from datetime import datetime
 from openai import OpenAI
 
 from fastembed import TextEmbedding
-
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -54,7 +53,6 @@ except:
 if deepseek_api_key:
     os.environ["DEEPSEEK_API_KEY"] = deepseek_api_key
 
-# 处理 URL，兼容 REST API
 clean_url = raw_url.rstrip('/')
 if clean_url.startswith("http"):
     domain = clean_url.replace("https://", "").replace("http://", "").split("/")[0]
@@ -63,7 +61,6 @@ else:
     domain = clean_url
     base_url = f"https://{domain}/rest/v1" if domain else ""
 
-# 构造 REST API 请求头
 HEADERS = {
     "apikey": supabase_key,
     "Authorization": f"Bearer {supabase_key}",
@@ -71,7 +68,6 @@ HEADERS = {
     "Prefer": "return=representation"
 }
 
-# 多语言向量模型
 @st.cache_resource(show_spinner=False)
 def get_embedding_model():
     try:
@@ -134,7 +130,6 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
     except Exception as e:
         return f"⚠️ AI 分析失败，请检查 API 配置。错误: {e}"
 
-# 【新增】多源交叉验证函数 (增强容错)
 def analyze_multi_source(topic: str, articles: list):
     if not articles:
         return "⚠️ 未找到足够的相关报道进行交叉验证。"
@@ -264,12 +259,10 @@ def fetch_google_news(keyword: str, max_records: int = 20):
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(keyword)}&hl=en-US&gl=US&ceid=US:en"
     try:
         res = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-        # 【核心修复】双重校验，防止解析非 XML 内容崩溃
         if res.status_code != 200:
             return []
         text_content = res.text.strip()
         if not text_content.startswith("<?xml") and "<rss" not in text_content[:100]:
-            print(f"Google News 返回了非 XML 内容，跳过解析。")
             return []
             
         root = ET.fromstring(res.content)
@@ -402,7 +395,6 @@ def render_ai_news(data, show_similarity=False):
             with c2:
                 btn_key_cross = f"cross_{hash(item.get('title', ''))}"
                 if st.button("🕵️‍♂️ 多源交叉验证", key=btn_key_cross, use_container_width=True, type="primary"):
-                    # 【核心修复】把多源验证的过程完全包裹在 Try 里面，防止页面崩溃
                     with st.spinner("正在检索全球各大媒体并比对..."):
                         try:
                             clean_topic = re.sub(r'[^\w\s]', '', item.get("title", "").split(" - ")[0])
@@ -552,16 +544,17 @@ with tab4:
                         with st.spinner("AI 正在理解意图并计算相似度..."):
                             try:
                                 embedding = list(model.embed([query_text]))[0].tolist()
+                                # 【核心修改】把阈值从 0.5 降到 0.2，更容易搜出结果
                                 rpc_payload = {
                                     "query_embedding": embedding,
-                                    "match_threshold": 0.5, 
+                                    "match_threshold": 0.2, 
                                     "match_count": 20
                                 }
                                 res = session.post(f"{base_url}/rpc/match_news", headers=HEADERS, json=rpc_payload)
                                 if res.status_code == 200:
                                     data = res.json()
                                     if not data:
-                                        st.warning("⚠️ 数据库 news 表是空的，或者相似度未达到 0.5。请去 GitHub Actions 抓取数据。")
+                                        st.warning("⚠️ 数据库 news 表是空的，或者相似度未达到 0.2。请去 GitHub Actions 抓取数据。")
                                     else:
                                         render_ai_news(data, show_similarity=True)
                                 else:
