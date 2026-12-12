@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 import urllib.parse
 import trafilatura
 import altair as alt
-import plotly.express as px  # 新增 Plotly 用于大屏图表
+import plotly.express as px
 import json
 import re
 from datetime import datetime
@@ -270,11 +270,10 @@ def render_ai_news(data, show_similarity=False):
 # ================= 3. 页面主体 =================
 tab1, tab2, tab3, tab4, tab5 = st.tabs(["📊 情报大屏", "🎯 重点追踪", "🌐 实时检索", "🛰️ AI 语义检索", "💬 AI 情报参谋"])
 
-# ---------- 【全新升级】 Tab 1：数据可视化大屏 ----------
+# ---------- Tab 1：数据可视化大屏 + 历史总结 ----------
 with tab1:
     st.subheader("📈 全球情报态势感知大屏")
     
-    # 从数据库拉取最新 100 条数据用于分析
     try:
         res = session.get(f"{base_url}/news?select=*&limit=100", headers=HEADERS, timeout=10)
         all_data = res.json() if res.status_code == 200 else []
@@ -291,7 +290,6 @@ with tab1:
         col1.metric("总情报数", len(df_all))
         col2.metric("涉及信源", df_all['source'].nunique() if 'source' in df_all else 0)
         
-        # 统计高频实体
         all_entities = []
         for e in df_all['entities'].dropna():
             try:
@@ -301,7 +299,6 @@ with tab1:
         top_entity = pd.Series(all_entities).value_counts().index[0] if all_entities else "无"
         col3.metric("当前热点实体", top_entity)
         
-        # 统计今日新增
         today = datetime.now().strftime("%Y-%m-%d")
         today_count = len(df_all[df_all['published_at'].astype(str).str.contains(today, na=False)]) if 'published_at' in df_all else 0
         col4.metric("今日新增", today_count)
@@ -342,6 +339,33 @@ with tab1:
             st.plotly_chart(fig_bar, use_container_width=True)
         else:
             st.info("暂未提取到实体数据。")
+            
+        st.divider()
+        st.subheader("📄 历史情报内参库")
+        
+        # 模拟出之前的“每日内参”和“外媒快讯”
+        try:
+            res_history = session.get(f"{base_url}/history?select=*&order=time.desc", headers=HEADERS, timeout=10)
+            history_data = res_history.json() if res_history.status_code == 200 else []
+        except:
+            history_data = []
+            
+        if history_data:
+            tab_in, tab_fl = st.tabs(["📄 每日内参", "⚡ 外媒快讯"])
+            with tab_in:
+                internals = [i for i in history_data if not str(i.get('topic')).startswith("[快讯]")]
+                if internals:
+                    with st.container(border=True): st.markdown(str(internals[0].get("summary")))
+                else:
+                    st.info("暂无长篇内参。")
+            with tab_fl:
+                flashes = [i for i in history_data if str(i.get('topic')).startswith("[快讯]")]
+                for item in flashes[:5]:
+                    with st.container(border=True):
+                        st.subheader(f"⚡ {item.get('topic').replace('[快讯] ', '')}")
+                        st.markdown(str(item.get('summary'))[:800])
+        else:
+            st.info("暂无历史记录。")
 
 # ---------- Tab 2：重点追踪 ----------
 with tab2:
@@ -368,7 +392,6 @@ with tab2:
                             articles = [{"title": i.findtext("title"), "url": i.findtext("link"), "seendate": i.findtext("pubDate")} for i in root.findall(".//item")[:10]]
                             st.session_state[f"track_{title}"] = articles
             if f"track_{title}" in st.session_state:
-                # 简易渲染
                 for art in st.session_state[f"track_{title}"]:
                     st.info(f"**{art['title']}**")
                     st.link_button("阅读原文", art['url'])
