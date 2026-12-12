@@ -1,6 +1,5 @@
 import os
 import time
-import json
 import requests
 import xml.etree.ElementTree as ET
 import urllib.parse
@@ -8,7 +7,6 @@ from datetime import datetime
 from fastembed import TextEmbedding
 from openai import OpenAI
 
-# 1. 获取环境变量
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "").strip()
@@ -30,32 +28,26 @@ HEADERS = {
     "Prefer": "return=representation"
 }
 
-# 2. 初始化向量模型
-print("⏳ 加载向量模型 fastembed...")
-model = TextEmbedding(model_name="sentence-transformers/all-MiniLM-L6-v2")
+# 【重点修改】：换成了支持中英文的多语言模型
+print("⏳ 加载多语言向量模型 fastembed...")
+model = TextEmbedding(model_name="intfloat/multilingual-e5-small")
 
-# 3. 抓取 Google News RSS (极其稳定，不会 429)
 def fetch_google_news():
-    # 这里抓取军事演习相关的新闻
-    keyword = "military exercise"
+    keyword = "military exercise OR defense OR navy"
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(keyword)}&hl=en-US&gl=US&ceid=US:en"
-    print(f"🔍 正在通过 Google News 抓取: {keyword}...")
-    
+    print(f"🔍 正在抓取: {keyword}...")
     try:
         res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
         if res.status_code != 200:
-            print(f"⚠️ 请求失败，状态码: {res.status_code}")
             return []
-            
         root = ET.fromstring(res.content)
         articles = []
-        for item in root.findall(".//item")[:15]: # 只取前 15 条
+        for item in root.findall(".//item")[:15]: 
             pub_date = item.findtext("pubDate")
             try: 
                 formatted_time = datetime.strptime(pub_date, "%a, %d %b %Y %H:%M:%S %Z").strftime("%Y-%m-%d %H:%M")
             except: 
                 formatted_time = pub_date
-                
             articles.append({
                 "title": item.findtext("title"),
                 "url": item.findtext("link"),
@@ -69,7 +61,6 @@ def fetch_google_news():
         print(f"❌ 抓取失败: {e}")
         return []
 
-# 4. 调用 AI 生成摘要
 def generate_summary(title, content):
     if not DEEPSEEK_API_KEY:
         return ""
@@ -79,14 +70,13 @@ def generate_summary(title, content):
         resp = ai_client.chat.completions.create(
             model="deepseek-chat",
             messages=[{"role": "user", "content": prompt}],
-            temperature=0.3
+            temperature=0.3,
+            timeout=15 
         )
         return resp.choices[0].message.content.strip()
     except Exception as e:
-        print(f"⚠️ AI 摘要生成失败: {e}")
         return ""
 
-# 5. 主流程
 def run():
     articles = fetch_google_news()
     print(f"📦 获取到 {len(articles)} 条原始数据。")
@@ -96,9 +86,9 @@ def run():
         title = art.get("title", "")
         if not title: continue
         
-        # 查重：只查标题
         try:
-            check_url = f"{base_url}/news?title=eq.{requests.utils.quote(title)}"
+            safe_title = urllib.parse.quote(title)
+            check_url = f"{base_url}/news?title=eq.{safe_title}"
             check_res = requests.get(check_url, headers=HEADERS, timeout=10)
             if check_res.status_code == 200 and check_res.json():
                 print(f"⏭️ 跳过重复: {title[:20]}...")
@@ -107,11 +97,13 @@ def run():
             pass
         
         print(f"📝 处理: {title[:20]}...")
-        # 提取 384 维向量
-        embedding = list(model.embed([title]))[0].tolist()
-        # 生成摘要
+        try:
+            embedding = list(model.embed([title]))[0].tolist()
+        except Exception as e:
+            print(f"  ❌ 向量计算失败: {e}")
+            continue
+            
         summary = generate_summary(title, title)
-        
         payload = {
             "title": title,
             "content": title,
@@ -130,7 +122,7 @@ def run():
                 inserted += 1
                 print(f"  ✅ 入库成功")
             else:
-                print(f"  ❌ 入库失败 (状态码 {res.status_code}): {res.text}")
+                print(f"  ❌ 入库失败 ({res.status_code}): {res.text}")
         except Exception as e:
             print(f"  ❌ 入库请求异常: {e}")
             
