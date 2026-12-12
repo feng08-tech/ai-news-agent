@@ -63,7 +63,7 @@ else:
     domain = clean_url
     base_url = f"https://{domain}/rest/v1" if domain else ""
 
-# 构造 REST API 请求头（兼容 sb_ 开头的新密钥）
+# 构造 REST API 请求头
 HEADERS = {
     "apikey": supabase_key,
     "Authorization": f"Bearer {supabase_key}",
@@ -134,6 +134,33 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
     except Exception as e:
         return f"⚠️ AI 分析失败，请检查 API 配置。错误: {e}"
 
+# 【新增】多源交叉验证函数
+def analyze_multi_source(topic: str, articles: list):
+    if not articles:
+        return "未找到足够的相关报道进行交叉验证。"
+        
+    prompt = f"你是一个高级开源情报（OSINT）分析师。我们正在对事件《{topic}》进行多源交叉验证。以下是来自不同媒体的报道标题：\n\n"
+    for i, art in enumerate(articles[:5], 1): # 最多取前5篇
+        prompt += f"{i}. 来源：{art['title'].split(' - ')[-1]} | 标题：{art['title']}\n"
+        
+    prompt += """
+    请基于这些报道，输出一份专业的【多源情报研判报告】，要求包含以下三部分：
+    1. **共识点**：这些媒体都确认了哪些核心事实？
+    2. **分歧与细节差异**：各方在措辞、侧重点上有何不同？（注意识别是否有一方刻意隐瞒或夸大）
+    3. **信息战倾向研判**：结合媒体背景，预测其传达的潜在政治/战略意图。
+    """
+    
+    try:
+        client = get_ai_client()
+        resp = client.chat.completions.create(
+            model=get_model_name(),
+            messages=[{"role": "system", "content": "你是一名资深的情报研判专家。"}, {"role": "user", "content": prompt}],
+            temperature=0.2
+        )
+        return resp.choices[0].message.content
+    except Exception as e:
+        return f"研判失败: {e}"
+
 def send_to_wecom(title_zh, title_en, url):
     if not wecom_webhook: return "未配置企业微信 Webhook"
     try:
@@ -165,45 +192,34 @@ def analyze_sentiment(titles_tuple):
         return valid if len(valid) == len(titles_tuple) else ["中立"] * len(titles_tuple)
     except: return ["中立"] * len(titles_tuple)
 
-# 【终极修复】加入 Google News 真实链接解析 + Jina 代理 + 付费墙标记
 def fetch_and_summarize(url: str):
     headers = {
         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.5"
     }
-    
     real_url = url
-    # 1. 尝试解析 Google News 的跳转链接
     try:
         if "news.google.com" in url:
             res = session.get(url, headers=headers, timeout=10)
             match = re.search(r'data-n-au="([^"]+)"', res.text)
-            if match:
-                real_url = match.group(1)
-    except:
-        pass
+            if match: real_url = match.group(1)
+    except: pass
 
-    # 2. 尝试用 trafilatura 原生提取
     try:
         response = session.get(real_url, headers=headers, timeout=15)
         if response.status_code == 200:
             text = trafilatura.extract(response.text)
-            if text and len(text) > 100:
-                return text[:6000]
-    except Exception as e:
-        print(f"原生提取失败: {e}")
+            if text and len(text) > 100: return text[:6000]
+    except: pass
 
-    # 3. 尝试用 Jina Reader 代理突破
     try:
         jina_url = f"https://r.jina.ai/{real_url}"
         jina_res = session.get(jina_url, timeout=30)
         if jina_res.status_code == 200 and len(jina_res.text) > 100:
             return jina_res.text[:6000]
-    except Exception as e:
-        print(f"Jina 代理提取失败: {e}")
+    except: pass
 
-    # 4. 被付费墙彻底拦截
     return "PAYWALL_BLOCKED"
 
 def save_to_history(topic: str, original_time: str, summary: str, url: str):
@@ -309,9 +325,8 @@ def render_news_cards(result, tab_prefix=""):
                         with st.spinner("总结中..."):
                             raw = fetch_and_summarize(url)
                             if raw == "PAYWALL_BLOCKED":
-                                # 核心升级：如果抓不到，就让 AI 凭标题写情报推演
                                 st.session_state[f"summarized_{btn_key_full}"] = analyze_text(
-                                    f"以下是来自顶级外媒（如经济学人、华尔街日报）的新闻标题（因为付费墙无法抓取全文）：\n'{title_en}'\n\n请作为一名情报分析师，根据该标题，结合你已有的知识库，推测并输出这段新闻的背景、核心事实以及可能造成的影响。"
+                                    f"以下是来自顶级外媒的新闻标题（因付费墙无法抓取全文）：\n'{title_en}'\n\n请作为一名情报分析师，根据该标题，结合你已有的知识库，推测并输出这段新闻的背景、核心事实以及可能造成的影响。"
                                 )
                             elif raw:
                                 st.session_state[f"summarized_{btn_key_full}"] = analyze_text(f"请阅读并总结核心事实：\n{raw}")
@@ -340,6 +355,7 @@ def render_news_cards(result, tab_prefix=""):
             if f"summarized_{btn_key_full}" in st.session_state:
                 st.info(st.session_state[f"summarized_{btn_key_full}"])
 
+# 【升级】AI 内参卡片，加入了多源交叉验证按钮
 def render_ai_news(data, show_similarity=False):
     if not data:
         st.warning("⚠️ 数据库中未检索到任何情报。请确认 GitHub Actions 是否成功抓取并写入了 news 表。"); 
@@ -361,9 +377,30 @@ def render_ai_news(data, show_similarity=False):
                         tags_html = "".join([f'<span style="background-color:#e2e8f0; color:#475569; padding:2px 8px; border-radius:12px; font-size:0.8em; margin-right:5px; display:inline-block; margin-top:5px;">{e["text"]} ({e["label"]})</span>' for e in ents])
                         st.markdown(tags_html, unsafe_allow_html=True)
                 except: pass
-                    
-            if item.get("url"):
-                st.link_button("阅读原文", item["url"])
+            
+            # 底部按钮区
+            c1, c2 = st.columns([1, 1])
+            with c1:
+                if item.get("url"):
+                    st.link_button("🔗 阅读原文", item["url"], use_container_width=True)
+            with c2:
+                # 【新增】多源交叉验证按钮
+                btn_key_cross = f"cross_{hash(item.get('title', ''))}"
+                if st.button("🕵️‍♂️ 多源交叉验证", key=btn_key_cross, use_container_width=True, type="primary"):
+                    with st.spinner("正在检索全球各大媒体对此事件的报道并进行比对..."):
+                        # 提取核心关键词去搜索
+                        clean_topic = item.get("title", "").split(" - ")[0] 
+                        related_news = fetch_google_news(clean_topic, max_records=5)
+                        if isinstance(related_news, list):
+                            st.session_state[btn_key_cross] = analyze_multi_source(clean_topic, related_news)
+                        else:
+                            st.session_state[btn_key_cross] = "❌ 检索相关报道失败，网络超时。"
+
+            # 显示多源验证结果
+            if btn_key_cross in st.session_state:
+                with st.container(border=True):
+                    st.markdown("### 📊 多源情报交叉验证报告")
+                    st.markdown(st.session_state[btn_key_cross])
 
 # ================= 3. 侧边栏 =================
 with st.sidebar:
