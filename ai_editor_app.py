@@ -298,7 +298,6 @@ with tab1:
             except: pass
         top_entity = pd.Series(all_entities).value_counts().index[0] if all_entities else "无"
         
-        # 对 Top 1 实体进行翻译
         if top_entity != "无":
             top_entity_zh = translate_titles((top_entity,))[0]
         else:
@@ -322,7 +321,6 @@ with tab1:
                 df_trend['date'] = pd.to_datetime(df_trend['published_at'], errors='coerce').dt.date
                 trend_data = df_trend.groupby('date').size().reset_index(name='数量')
                 fig_line = px.area(trend_data, x='date', y='数量', color_discrete_sequence=['#3b82f6'])
-                # 汉化悬浮提示
                 fig_line.update_traces(hovertemplate="日期: %{x}<br>情报数: %{y}<extra></extra>")
                 fig_line.update_layout(margin=dict(l=0, r=0, t=10, b=0), height=250, xaxis_title="日期", yaxis_title="情报数量")
                 st.plotly_chart(fig_line, use_container_width=True)
@@ -345,13 +343,11 @@ with tab1:
             entity_counts = pd.Series(all_entities).value_counts().head(10).reset_index()
             entity_counts.columns = ['实体', '出现次数']
             
-            # 【核心升级】把 X 轴的实体批量翻译成中文
             raw_ents = entity_counts['实体'].tolist()
             trans_ents = translate_titles(tuple(raw_ents))
-            entity_counts['实体'] = trans_ents # 替换为中文
+            entity_counts['实体'] = trans_ents 
             
             fig_bar = px.bar(entity_counts, x='实体', y='出现次数', color='出现次数', color_continuous_scale='Blues')
-            # 汉化悬浮提示框
             fig_bar.update_traces(hovertemplate="<b>%{x}</b><br>出现次数: %{y}<extra></extra>")
             fig_bar.update_layout(
                 margin=dict(l=0, r=0, t=10, b=0), 
@@ -367,28 +363,35 @@ with tab1:
         st.divider()
         st.subheader("📄 历史情报内参库")
         
+        # 拉取 history 表的数据（作为每日内参）
         try:
             res_history = session.get(f"{base_url}/history?select=*&order=time.desc", headers=HEADERS, timeout=10)
             history_data = res_history.json() if res_history.status_code == 200 else []
         except:
             history_data = []
             
-        if history_data:
-            tab_in, tab_fl = st.tabs(["📄 每日内参", "⚡ 外媒快讯"])
-            with tab_in:
-                internals = [i for i in history_data if not str(i.get('topic')).startswith("[快讯]")]
-                if internals:
-                    with st.container(border=True): st.markdown(str(internals[0].get("summary")))
-                else:
-                    st.info("暂无长篇内参。")
-            with tab_fl:
-                flashes = [i for i in history_data if str(i.get('topic')).startswith("[快讯]")]
-                for item in flashes[:5]:
+        tab_in, tab_fl = st.tabs(["📄 每日内参", "⚡ 外媒快讯"])
+        with tab_in:
+            internals = [i for i in history_data if not str(i.get('topic')).startswith("[快讯]")]
+            if internals:
+                with st.container(border=True): st.markdown(str(internals[0].get("summary")))
+            else:
+                st.info("暂无长篇内参。请在前面的页面点击【📥 存入情报库】生成内参。")
+                
+        with tab_fl:
+            # 【核心修复】直接展示 news 表里最新抓取的 5 条数据，不再需要手动存入
+            if all_data:
+                latest_5 = all_data[:5]
+                for item in latest_5:
                     with st.container(border=True):
-                        st.subheader(f"⚡ {item.get('topic').replace('[快讯] ', '')}")
-                        st.markdown(str(item.get('summary'))[:800])
-        else:
-            st.info("暂无历史记录。")
+                        st.subheader(f"⚡ {item.get('title', '无标题')}")
+                        if item.get('summary'):
+                            st.markdown(f"**AI 洞察：** {item['summary']}")
+                        else:
+                            st.markdown(f"{item.get('content', '')[:200]}...")
+                        st.caption(f"🏢 {item.get('source', '未知')} | 🕒 {str(item.get('published_at', ''))[:16]}")
+            else:
+                st.info("暂无外媒快讯。")
 
 # ---------- Tab 2：重点追踪 ----------
 with tab2:
