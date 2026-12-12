@@ -2,9 +2,8 @@ name: Daily News Scrape and Analyze
 
 on:
   schedule:
-    # 每天 UTC 时间 01:00 (北京时间 09:00) 自动运行
     - cron: '0 1 * * *'
-  workflow_dispatch: # 允许你手动点击触发
+  workflow_dispatch:
 
 jobs:
   scrape-and-analyze:
@@ -28,5 +27,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          # 👇 就是少了这一行，导致云端读不到微信链接！
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }} 
           HF_ENDPOINT: https://hf-mirror.com
         run: python pipeline.py
