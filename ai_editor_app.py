@@ -73,7 +73,6 @@ def get_embedding_model():
     try:
         return TextEmbedding(model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
     except Exception as e:
-        print(f"模型加载失败: {e}")
         return None
 
 session = requests.Session()
@@ -128,7 +127,7 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
         )
         return resp.choices[0].message.content
     except Exception as e:
-        return f"⚠️ AI 分析失败，请检查 API 配置。错误: {e}"
+        return f"⚠️ AI 分析失败: {e}"
 
 def analyze_multi_source(topic: str, articles: list):
     if not articles:
@@ -259,12 +258,9 @@ def fetch_google_news(keyword: str, max_records: int = 20):
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(keyword)}&hl=en-US&gl=US&ceid=US:en"
     try:
         res = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-        if res.status_code != 200:
-            return []
+        if res.status_code != 200: return []
         text_content = res.text.strip()
-        if not text_content.startswith("<?xml") and "<rss" not in text_content[:100]:
-            return []
-            
+        if not text_content.startswith("<?xml") and "<rss" not in text_content[:100]: return []
         root = ET.fromstring(res.content)
         articles = []
         for item in root.findall(".//item"):
@@ -273,9 +269,7 @@ def fetch_google_news(keyword: str, max_records: int = 20):
             except: formatted_time = pub_date
             articles.append({"title": item.findtext("title"), "url": item.findtext("link"), "seendate": formatted_time})
         return articles[:max_records]
-    except Exception as e: 
-        print(f"Google News 解析失败: {e}")
-        return []
+    except Exception as e: return []
 
 def render_news_cards(result, tab_prefix=""):
     if isinstance(result, dict) and "error" in result:
@@ -289,28 +283,6 @@ def render_news_cards(result, tab_prefix=""):
     with st.spinner("AI 翻译中..."):
         translated_titles = translate_titles(tuple(raw_titles))
         
-    with st.container(border=True):
-        col_chart_title, col_chart_btn = st.columns([3, 1])
-        with col_chart_title: st.markdown("### 📊 媒体情绪倾向趋势分析")
-        with col_chart_btn:
-            if st.button("🧠 生成情绪看板", key=f"sentiment_{tab_prefix}", use_container_width=True):
-                with st.spinner("AI 扫描中..."):
-                    st.session_state[f"sentiments_{tab_prefix}"] = analyze_sentiment(tuple(raw_titles))
-        
-        if f"sentiments_{tab_prefix}" in st.session_state:
-            sentiments = st.session_state[f"sentiments_{tab_prefix}"]
-            df_chart = pd.DataFrame({"情绪": sentiments, "数量": 1}).groupby("情绪").count().reset_index()
-            chart = alt.Chart(df_chart).mark_bar().encode(
-                x=alt.X('情绪', sort=['积极', '中立', '消极'], axis=alt.Axis(labelAngle=0)),
-                y='数量',
-                color=alt.Color('情绪', scale=alt.Scale(domain=['积极', '中立', '消极'], range=['#28a745', '#ffc107', '#dc3545'])),
-            ).properties(height=250)
-            st.altair_chart(chart, use_container_width=True)
-        else:
-            st.info("点击右侧按钮生成情绪看板。")
-
-    st.divider()
-
     for i, art in enumerate(result):
         title_zh = translated_titles[i] if i < len(translated_titles) else "翻译失败"
         title_en = art.get("title", "无标题")
@@ -331,12 +303,12 @@ def render_news_cards(result, tab_prefix=""):
                             raw = fetch_and_summarize(url)
                             if raw == "PAYWALL_BLOCKED":
                                 st.session_state[f"summarized_{btn_key_full}"] = analyze_text(
-                                    f"以下是来自顶级外媒的新闻标题（因付费墙无法抓取全文）：\n'{title_en}'\n\n请作为一名情报分析师，根据该标题，结合你已有的知识库，推测并输出这段新闻的背景、核心事实以及可能造成的影响。"
+                                    f"标题：\n'{title_en}'\n\n请根据该标题，推测并输出背景及影响。"
                                 )
                             elif raw:
                                 st.session_state[f"summarized_{btn_key_full}"] = analyze_text(f"请阅读并总结核心事实：\n{raw}")
                             else:
-                                st.session_state[f"summarized_{btn_key_full}"] = "⚠️ 网络异常，暂时无法获取内容。"
+                                st.session_state[f"summarized_{btn_key_full}"] = "⚠️ 无法提取正文。"
             
             with col3:
                 btn_key_save = f"save_{tab_prefix}_{i}_{hash(url)}"
@@ -354,7 +326,6 @@ def render_news_cards(result, tab_prefix=""):
                     with st.spinner("发送中..."):
                         push_res = send_to_wecom(title_zh, title_en, url)
                         if push_res == "success": st.success("✅ 已推送到企业微信！")
-                        elif push_res == "未配置企业微信 Webhook": st.error("❌ 请先在 Secrets 配置 WECOM_WEBHOOK。")
                         else: st.error("❌ 推送失败，请检查网络或配置。")
 
             if f"summarized_{btn_key_full}" in st.session_state:
@@ -362,7 +333,7 @@ def render_news_cards(result, tab_prefix=""):
 
 def render_ai_news(data, show_similarity=False):
     if not data:
-        st.warning("⚠️ 数据库中未检索到任何情报。请确认 GitHub Actions 是否成功抓取并写入了 news 表。"); 
+        st.warning("⚠️ 数据库中未检索到情报。"); 
         return
     for item in data:
         with st.container(border=True):
@@ -399,14 +370,13 @@ def render_ai_news(data, show_similarity=False):
                         try:
                             clean_topic = re.sub(r'[^\w\s]', '', item.get("title", "").split(" - ")[0])
                             related_news = fetch_google_news(clean_topic, max_records=5)
-                            
                             if related_news and len(related_news) > 0:
                                 result = analyze_multi_source(clean_topic, related_news)
                                 st.session_state[btn_key_cross] = result
                             else:
-                                st.session_state[btn_key_cross] = "⚠️ 没有找到其他媒体对此事件的报道（可能太偏门或网络请求被拦截）。"
+                                st.session_state[btn_key_cross] = "⚠️ 没有找到其他媒体对此事件的报道。"
                         except Exception as e:
-                            st.session_state[btn_key_cross] = f"❌ 验证过程发生异常: {e}"
+                            st.session_state[btn_key_cross] = f"❌ 验证异常: {e}"
 
             if btn_key_cross in st.session_state:
                 with st.container(border=True):
@@ -422,13 +392,12 @@ with st.sidebar:
     history_data = []
     
     if not base_url or not supabase_key:
-        st.warning("未配置 Supabase，无法读取历史库。")
+        st.warning("未配置 Supabase。")
     else:
         try:
             res = session.get(f"{base_url}/history?select=*&order=time.desc", headers=HEADERS, timeout=10)
-            if res.status_code == 200: 
-                history_data = res.json()
-        except Exception as e: st.error(f"网络错误: {e}")
+            if res.status_code == 200: history_data = res.json()
+        except: pass
 
     if not history_data and base_url and supabase_key: 
         st.info("暂无历史记录。")
@@ -443,11 +412,10 @@ with st.sidebar:
                     try:
                         session.delete(f"{base_url}/history?id=eq.{item.get('id')}", headers=HEADERS)
                         st.rerun()
-                    except Exception as e:
-                        st.error(f"删除失败: {e}")
+                    except: pass
 
 # ================= 4. 页面主体 =================
-tab1, tab2, tab3, tab4 = st.tabs(["📊 情报指挥中心", "🎯 重点追踪 (你的关注)", "🌐 全球媒体实时搜索", "🛰️ AI 军政内参检索"])
+tab1, tab2, tab3, tab4, tab5 = st.tabs(["📊 情报指挥中心", "🎯 重点追踪", "🌐 实时检索", "🛰️ AI 语义检索", "💬 AI 情报参谋"])
 
 with tab1:
     if history_data:
@@ -495,7 +463,6 @@ with tab2:
                 if st.button("🔄 获取最新情报", key=f"btn_{title}", use_container_width=True):
                     with st.spinner(f"抓取中..."):
                         st.session_state[f"track_{title}"] = fetch_google_news(query, 15)
-                        if f"sentiments_{title}" in st.session_state: del st.session_state[f"sentiments_{title}"]
             if f"track_{title}" in st.session_state:
                 render_news_cards(st.session_state[f"track_{title}"], tab_prefix=title)
 
@@ -505,14 +472,11 @@ with tab3:
     if st.button("🚀 开始抓取", type="primary", use_container_width=True):
         with st.spinner("请求中..."):
             st.session_state["search_data"] = fetch_google_news(gdelt_keyword, 20)
-            if "sentiments_search" in st.session_state: del st.session_state["sentiments_search"]
     if "search_data" in st.session_state:
         render_news_cards(st.session_state["search_data"], tab_prefix="search")
 
 with tab4:
     st.subheader("🛰️ AI 语义深度搜索 (基于 pgvector)")
-    st.write("这里的数据来自我们最新打造的高质量新闻抓取管道，支持**语义级搜索**、**AI 智能摘要**和**实体标签提取**。")
-    
     search_mode = st.radio("搜索模式", ["全文关键词匹配", "AI 语义深度搜索"], horizontal=True)
     query_text = st.text_input("输入检索词", placeholder="例如：俄罗斯在远东的军事调动、无人机、海军")
     
@@ -520,44 +484,89 @@ with tab4:
         if not query_text.strip():
             st.warning("请输入检索词")
         else:
-            if not base_url:
-                st.error("未配置 Supabase，无法查询 news 表。")
+            if not base_url: st.error("未配置 Supabase。")
             else:
                 if search_mode == "全文关键词匹配":
                     try:
                         res = session.get(f"{base_url}/news?or=(title.ilike.*{query_text}*,content.ilike.*{query_text}*)&limit=20", headers=HEADERS)
                         if res.status_code == 200:
                             data = res.json()
-                            if not data:
-                                st.warning("⚠️ 全文匹配不到该词。建议切换到【AI 语义深度搜索】。")
-                            else:
-                                render_ai_news(data, show_similarity=False)
-                        else:
-                            st.error(f"查询失败: {res.text}")
-                    except Exception as e:
-                        st.error(f"查询失败: {e}")
+                            if not data: st.warning("⚠️ 全文匹配不到该词。")
+                            else: render_ai_news(data, show_similarity=False)
+                    except: pass
                 else:
                     model = get_embedding_model()
-                    if not model:
-                        st.error("向量模型加载失败。")
+                    if not model: st.error("模型加载失败。")
                     else:
-                        with st.spinner("AI 正在理解意图并计算相似度..."):
+                        with st.spinner("AI 计算相似度..."):
                             try:
                                 embedding = list(model.embed([query_text]))[0].tolist()
-                                # 【核心修改】把阈值从 0.5 降到 0.2，更容易搜出结果
-                                rpc_payload = {
-                                    "query_embedding": embedding,
-                                    "match_threshold": 0.2, 
-                                    "match_count": 20
-                                }
+                                rpc_payload = {"query_embedding": embedding, "match_threshold": 0.2, "match_count": 20}
                                 res = session.post(f"{base_url}/rpc/match_news", headers=HEADERS, json=rpc_payload)
                                 if res.status_code == 200:
                                     data = res.json()
-                                    if not data:
-                                        st.warning("⚠️ 数据库 news 表是空的，或者相似度未达到 0.2。请去 GitHub Actions 抓取数据。")
-                                    else:
-                                        render_ai_news(data, show_similarity=True)
-                                else:
-                                    st.error(f"语义搜索失败: {res.text}")
-                            except Exception as e:
-                                st.error(f"语义搜索失败: {e}")
+                                    if not data: st.warning("⚠️ 数据库无相关数据。")
+                                    else: render_ai_news(data, show_similarity=True)
+                            except: pass
+
+# 【新增功能】RAG 对话式 AI 参谋
+with tab5:
+    st.subheader("💬 AI 情报参谋 (RAG)")
+    st.write("直接向我提问，我会基于你数据库里的最新情报为您分析推演。")
+    
+    if "messages" not in st.session_state:
+        st.session_state.messages = []
+        
+    for message in st.session_state.messages:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+            
+    if prompt := st.chat_input("例如：最近伊朗在核问题有什么动作？"):
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
+            
+        with st.chat_message("assistant"):
+            with st.spinner("正在检索情报库并生成研判..."):
+                model = get_embedding_model()
+                if not model:
+                    st.error("模型未加载")
+                    response_text = "系统错误，模型未加载。"
+                else:
+                    # 1. RAG 检索
+                    embedding = list(model.embed([prompt]))[0].tolist()
+                    rpc_payload = {"query_embedding": embedding, "match_threshold": 0.2, "match_count": 5}
+                    res = session.post(f"{base_url}/rpc/match_news", headers=HEADERS, json=rpc_payload)
+                    
+                    context = ""
+                    if res.status_code == 200 and res.json():
+                        for item in res.json():
+                            context += f"标题：{item['title']}\n摘要：{item.get('summary', '无')}\n来源：{item['source']}\n时间：{item['published_at']}\n---\n"
+                    
+                    if not context:
+                        response_text = "抱歉，情报库中暂未检索到相关信息，建议先去抓取最新数据。"
+                        st.markdown(response_text)
+                    else:
+                        # 2. LLM 生成
+                        client = get_ai_client()
+                        sys_prompt = "你是一名资深军政情报分析师。请严格基于提供的参考情报回答用户问题。如果参考情报中无相关信息，请直接说明。"
+                        user_prompt = f"用户问题：{prompt}\n\n参考资料：\n{context}\n\n请给出专业的分析研判："
+                        
+                        try:
+                            stream = client.chat.completions.create(
+                                model=get_model_name(),
+                                messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
+                                stream=True,
+                                temperature=0.3
+                            )
+                            def stream_generator():
+                                for chunk in stream:
+                                    if chunk.choices[0].delta.content:
+                                        yield chunk.choices[0].delta.content
+                            
+                            response_text = st.write_stream(stream_generator())
+                        except Exception as e:
+                            response_text = f"生成失败: {e}"
+                            st.markdown(response_text)
+                            
+        st.session_state.messages.append({"role": "assistant", "content": response_text})
