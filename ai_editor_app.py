@@ -53,6 +53,7 @@ except:
 if deepseek_api_key:
     os.environ["DEEPSEEK_API_KEY"] = deepseek_api_key
 
+# 处理 URL，兼容 REST API
 clean_url = raw_url.rstrip('/')
 if clean_url.startswith("http"):
     domain = clean_url.replace("https://", "").replace("http://", "").split("/")[0]
@@ -61,6 +62,7 @@ else:
     domain = clean_url
     base_url = f"https://{domain}/rest/v1" if domain else ""
 
+# 构造 REST API 请求头（兼容 sb_ 开头的新密钥）
 HEADERS = {
     "apikey": supabase_key,
     "Authorization": f"Bearer {supabase_key}",
@@ -68,7 +70,7 @@ HEADERS = {
     "Prefer": "return=representation"
 }
 
-# 【核心修改点】：换成了官方支持的多语言模型！
+# 多语言向量模型
 @st.cache_resource(show_spinner=False)
 def get_embedding_model():
     try:
@@ -162,12 +164,36 @@ def analyze_sentiment(titles_tuple):
         return valid if len(valid) == len(titles_tuple) else ["中立"] * len(titles_tuple)
     except: return ["中立"] * len(titles_tuple)
 
+# 【核心修复】绕过付费墙，加入 Jina Reader 终极代理提取
 def fetch_and_summarize(url: str):
+    # 伪装成真实的浏览器
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.5"
+    }
+    
+    # 1. 先尝试用原生的 trafilatura 提取
     try:
-        response = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-        text = trafilatura.extract(response.text)
-        return text[:6000] if text and len(text) > 100 else None
-    except: return None
+        response = session.get(url, headers=headers, timeout=15)
+        if response.status_code == 200:
+            text = trafilatura.extract(response.text)
+            if text and len(text) > 100:
+                return text[:6000]
+    except Exception as e:
+        print(f"原生提取失败: {e}")
+
+    # 2. 如果原生提取失败（遇到付费墙或反爬），使用 Jina Reader 代理提取
+    try:
+        print("尝试使用 Jina Reader 代理抓取...")
+        jina_url = f"https://r.jina.ai/{url}"
+        jina_res = session.get(jina_url, timeout=30)
+        if jina_res.status_code == 200 and len(jina_res.text) > 100:
+            return jina_res.text[:6000]
+    except Exception as e:
+        print(f"Jina 代理提取失败: {e}")
+
+    return None
 
 def save_to_history(topic: str, original_time: str, summary: str, url: str):
     if not base_url or not supabase_key: return "error: 未配置 Supabase"
@@ -274,7 +300,7 @@ def render_news_cards(result, tab_prefix=""):
                             if raw:
                                 st.session_state[f"summarized_{btn_key_full}"] = analyze_text(f"请阅读并总结核心事实：\n{raw}")
                             else:
-                                st.session_state[f"summarized_{btn_key_full}"] = "⚠️ 无法提取正文。"
+                                st.session_state[f"summarized_{btn_key_full}"] = "⚠️ 无法提取正文（可能被付费墙拦截）。"
             
             with col3:
                 btn_key_save = f"save_{tab_prefix}_{i}_{hash(url)}"
