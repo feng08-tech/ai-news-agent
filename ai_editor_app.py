@@ -277,20 +277,64 @@ def get_model_name():
 def translate_titles(titles_tuple):
     if not titles_tuple:
         return []
-    prompt = "请将以下英文标题或实体词翻译成中文。严格按行返回，只输出纯文本。已经是中文请原样返回。\n\n"
-    for t in titles_tuple:
-        prompt += f"{t}\n"
+    cleaned = [str(t).replace("\n", " ").strip() for t in titles_tuple]
+    result = list(cleaned)
+    # 已经是中文的标题直接保留，只翻译纯英文/无中文标题
+    need_idx = [i for i, t in enumerate(cleaned) if t and not re.search(r"[\u4e00-\u9fff]", t)]
+    if not need_idx:
+        return result
+
+    to_tr = [cleaned[i] for i in need_idx]
+    prompt = (
+        "请将以下英文新闻标题翻译成简体中文。要求：\n"
+        "1. 严格按输入顺序，每条译文占一行；\n"
+        "2. 只输出中文译文，不要编号、不要引号、不要任何解释或前后缀；\n"
+        "3. 专有名词使用常见中文译名，并保留括号英文缩写（如有必要）。\n\n"
+        + "\n".join(to_tr)
+    )
     try:
         client = get_ai_client()
         resp = client.chat.completions.create(
             model=get_model_name(),
-            messages=[{"role": "system", "content": "你是一名专业翻译。"}, {"role": "user", "content": prompt}],
-            temperature=0.1, timeout=20
+            messages=[
+                {"role": "system", "content": "你是一名专业新闻翻译，只输出译文，不输出解释。"},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.1, timeout=25
         )
-        lines = [x.strip() for x in resp.choices[0].message.content.strip().split("\n") if x.strip()]
-        return lines if len(lines) == len(titles_tuple) else list(titles_tuple)
+        raw = resp.choices[0].message.content.strip()
+        lines = [
+            re.sub(r"^\d+[\.、\)\s]+", "", x).strip().strip('"“”')
+            for x in raw.split("\n") if x.strip()
+        ]
+        if len(lines) == len(to_tr):
+            for idx, tr in zip(need_idx, lines):
+                if tr:
+                    result[idx] = tr
+        elif len(to_tr) == 1 and lines:
+            tr = "".join(lines).strip().strip('"“”')
+            if tr:
+                result[need_idx[0]] = tr
+        else:
+            # 行数不匹配时逐条兜底翻译，避免直接回退成英文
+            for idx, orig in zip(need_idx, to_tr):
+                try:
+                    r2 = client.chat.completions.create(
+                        model=get_model_name(),
+                        messages=[
+                            {"role": "system", "content": "你是一名专业新闻翻译，只输出译文。"},
+                            {"role": "user", "content": f"将下面的英文新闻标题翻译成简体中文，只输出译文，不要编号或解释：\n{orig}"}
+                        ],
+                        temperature=0.1, timeout=15
+                    )
+                    tr2 = r2.choices[0].message.content.strip().replace("\n", " ").strip('"“”')
+                    if tr2:
+                        result[idx] = tr2
+                except Exception:
+                    pass
+        return result
     except Exception:
-        return list(titles_tuple)
+        return result
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def generate_smart_assessment(title, content="", source="", url=""):
@@ -880,19 +924,24 @@ def render_confidence_badges(text):
     if badges:
         st.markdown("".join(badges), unsafe_allow_html=True)
 
-def render_news_item(item, prefix="item", show_similarity=False, allow_push=True):
-    title = item.get("title", "无标题")
+def render_news_item(item, prefix="item", show_similarity=False, allow_push=True, zh_title=None):
+    raw_title = str(item.get("title", "无标题")).replace("\n", " ").strip()
+    if zh_title is None:
+        zh_title = translate_titles((raw_title,))[0] if raw_title else raw_title
     content = item.get("content", "")
     summary = item.get("summary", "")
     source = item.get("source", "未知")
     url = item.get("url", "")
     pub = str(item.get("published_at") or item.get("seendate") or "")[:16]
     ents = parse_entities(item.get("entities"))
-    src_info = get_source_level(title, source)
-    k = stable_key(f"{prefix}|{title}|{url}")
+    src_info = get_source_level(raw_title, source)
+    k = stable_key(f"{prefix}|{raw_title}|{url}")
 
     with st.container(border=True):
-        st.subheader(f"📰 {title}")
+        st.subheader(f"📰 {zh_title or raw_title}")
+        if zh_title and zh_title != raw_title:
+            st.caption(f"原文标题：{raw_title}")
+
         badges_html = f'<span class="badge {src_info["css"]}">{src_info["label"]} · {src_info["media"]}</span>'
         badges_html += f'<span class="badge badge-low">来源：{source}</span>'
         if item.get("hit_type"):
@@ -902,10 +951,12 @@ def render_news_item(item, prefix="item", show_similarity=False, allow_push=True
         st.markdown(badges_html, unsafe_allow_html=True)
         st.caption(f"🕒 发布时间：{pub or '未知'}")
 
-        if content and content != title:
+        if content and content != raw_title:
             st.markdown(f"**原文内容：** {str(content)[:400]}...")
+        elif zh_title and zh_title != raw_title:
+            st.markdown(f"**中文标题：** {zh_title}")
         else:
-            st.markdown(f"**原文摘要：** {title}")
+            st.markdown(f"**原文摘要：** {raw_title}")
 
         if summary:
             st.info(f"🤖 **库内洞察：** {summary}")
@@ -925,7 +976,7 @@ def render_news_item(item, prefix="item", show_similarity=False, allow_push=True
                 if consume_llm():
                     with st.spinner("正在生成结构化智能研判..."):
                         st.session_state[assess_key] = generate_smart_assessment(
-                            title, content if content else summary, source, url
+                            raw_title, content if content else summary, source, url
                         )
 
         cross_key = f"cross_{k}"
@@ -933,19 +984,19 @@ def render_news_item(item, prefix="item", show_similarity=False, allow_push=True
             if st.button("🕵️‍♂️ 多源交叉验证", key=f"btn_cross_{k}", use_container_width=True):
                 if consume_llm():
                     with st.spinner("正在多源检索并交叉验证..."):
-                        clean_topic = re.sub(r"\s+-\s+[^-]{1,40}$", "", title).strip()
+                        clean_topic = re.sub(r"\s+-\s+[^-]{1,40}$", "", zh_title or raw_title).strip()
                         clean_topic = re.sub(r"[^\w\s\u4e00-\u9fff]", " ", clean_topic).strip()[:60]
                         related = fetch_google_rss(clean_topic, is_cn=True, max_records=6)
                         if not related:
                             related = fetch_google_rss(clean_topic, is_cn=False, max_records=6)
-                        titles_tuple = tuple([title] + [x.get("title", "") for x in related[:5]])
-                        st.session_state[cross_key] = analyze_multi_source(clean_topic or title, titles_tuple)
+                        titles_tuple = tuple([raw_title] + [x.get("title", "") for x in related[:5]])
+                        st.session_state[cross_key] = analyze_multi_source(clean_topic or zh_title or raw_title, titles_tuple)
 
         with c4:
             if allow_push:
                 if st.button("📱 推送微信", key=f"btn_push_{k}", use_container_width=True):
-                    urgency = "突发" if re.search(r"袭击|战争|导弹|制裁|军演|突发|attack|strike|war|sanction|missile", title + summary, re.I) else "情报"
-                    res_push = send_to_wecom(f"【{urgency}】{title}", title, url)
+                    urgency = "突发" if re.search(r"袭击|战争|导弹|制裁|军演|突发|attack|strike|war|sanction|missile", (zh_title or "") + raw_title + summary, re.I) else "情报"
+                    res_push = send_to_wecom(f"【{urgency}】{zh_title or raw_title}", raw_title, url)
                     if res_push == "success":
                         st.success("✅ 已推送！")
                     else:
@@ -1000,9 +1051,21 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
 
     start = (page - 1) * page_size
     page_items = filtered[start:start + page_size]
+
+    # 批量翻译当前页标题，确保英文标题全部转为中文主标题
+    raw_titles = tuple([str(it.get("title", "")).replace("\n", " ").strip() for it in page_items])
+    zh_titles = translate_titles(raw_titles) if raw_titles else []
+    zh_map = {raw_titles[i]: zh_titles[i] for i in range(min(len(raw_titles), len(zh_titles)))}
+
     for idx, it in enumerate(page_items):
+        raw_t = str(it.get("title", "")).replace("\n", " ").strip()
         unique_prefix = f"{prefix}_{start + idx}"
-        render_news_item(it, prefix=unique_prefix, show_similarity=show_similarity)
+        render_news_item(
+            it,
+            prefix=unique_prefix,
+            show_similarity=show_similarity,
+            zh_title=zh_map.get(raw_t)
+        )
 
 # ================= 9. 导航（主页面顶部板块） =================
 st.markdown("""
