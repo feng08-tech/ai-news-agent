@@ -80,11 +80,20 @@ session = requests.Session()
 retries = Retry(total=3, backoff_factor=1, status_forcelist=[500, 502, 503, 504])
 session.mount('https://', HTTPAdapter(max_retries=retries))
 
-st.title("🌍 全球政军情报指挥中心")
-st.write("后台每日自动抓取、AI 研判并写入云端；支持读取展示、历史搜索与全球媒体实时检索。")
+# 提前拉取历史库数据（供侧边栏和主页面共用）
+history_data = []
+if base_url and supabase_key:
+    try:
+        res_history = session.get(f"{base_url}/history?select=*&order=time.desc", headers=HEADERS, timeout=10)
+        if res_history.status_code == 200:
+            history_data = res_history.json()
+    except Exception:
+        history_data = []
 
+internals = [i for i in history_data if not str(i.get('topic', '')).startswith("[快讯]")]
+
+# ================= 2. 左侧边栏（含历史内参归档） =================
 with st.sidebar:
-    st.divider()
     st.header("📱 微信预警系统")
     if st.button("🔔 测试推送到企业微信", use_container_width=True):
         if not wecom_webhook:
@@ -101,11 +110,30 @@ with st.sidebar:
                 st.error(f"网络错误: {e}")
 
     st.divider()
+    st.header("🗂️ 历史内参归档")
+
+    if not internals:
+        st.info("暂无历史内参归档。")
+    else:
+        for item in internals:
+            topic_str = str(item.get('topic', '无标题'))
+            short_title = topic_str[:22] + "..." if len(topic_str) > 22 else topic_str
+            with st.expander(f"🕒 {item.get('time', '未知')} | {short_title}"):
+                st.markdown(f"**标题：** {topic_str}")
+                st.markdown(str(item.get("summary") or "无内容"))
+                if st.button("🗑️ 删除此归档", key=f"del_{item.get('id')}"):
+                    try:
+                        session.delete(f"{base_url}/history?id=eq.{item.get('id')}", headers=HEADERS)
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"删除失败: {e}")
+
+    st.divider()
     if st.button("🚪 退出登录", use_container_width=True):
         st.session_state.logged_in = False
         st.rerun()
 
-# ================= 2. 核心功能函数 =================
+# ================= 3. 核心功能函数 =================
 def get_ai_client():
     ds_key = os.environ.get("DEEPSEEK_API_KEY")
     if ds_key:
@@ -131,12 +159,10 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
     except Exception as e:
         return f"⚠️ AI 分析失败: {e}"
 
-# 【核心升级】生成详细、带明确判断的深度每日内参
 def generate_deep_daily_report(news_list):
     if not news_list:
         return "⚠️ 数据库中没有新闻数据，无法生成内参。"
     
-    # 组装最新30条新闻上下文
     context_lines = []
     for idx, item in enumerate(news_list[:30], 1):
         title = item.get("title", "无标题")
@@ -182,7 +208,7 @@ def generate_deep_daily_report(news_list):
 - 标明最大风险点及触发条件。
 
 ## 五、下一步关键观察指标
-- 列出 4-6 个可验证的具体观察信号（如某国舰队动向、特定机构声明、关键人物行程、相关实体热度变化等）。
+- 列出 4-6 个可验证的具体观察信号。
 """
     try:
         client = get_ai_client()
@@ -352,10 +378,13 @@ def render_ai_news(data, show_similarity=False):
                     st.markdown("### 📊 多源情报交叉验证报告")
                     st.markdown(st.session_state[btn_key_cross])
 
-# ================= 3. 页面主体 =================
+# ================= 4. 主页面顶部 =================
+st.title("🌍 全球政军情报指挥中心")
+st.write("后台每日自动抓取、AI 研判并写入云端；支持读取展示、历史搜索与全球媒体实时检索。")
+
 tab1, tab2, tab3, tab4, tab5 = st.tabs(["📊 情报大屏", "🎯 重点追踪", "🌐 实时检索", "🛰️ AI 语义检索", "💬 AI 情报参谋"])
 
-# ---------- Tab 1：数据可视化大屏 + 历史总结 ----------
+# ---------- Tab 1：数据可视化大屏 + 最新深度内参 ----------
 with tab1:
     st.subheader("📈 全球情报态势感知大屏")
     
@@ -436,18 +465,12 @@ with tab1:
             st.info("暂未提取到实体数据。")
             
         st.divider()
-        st.subheader("📄 历史情报内参库")
+        st.subheader("📄 最新情报内参")
         
-        try:
-            res_history = session.get(f"{base_url}/history?select=*&order=time.desc", headers=HEADERS, timeout=10)
-            history_data = res_history.json() if res_history.status_code == 200 else []
-        except:
-            history_data = []
-            
         tab_in, tab_fl = st.tabs(["📄 每日深度内参", "⚡ 外媒快讯"])
         
         with tab_in:
-            st.info("当前每日内参由最新情报库动态生成，包含详细事实与明确判断推演。")
+            st.info("当前每日内参由最新情报库动态生成；历史归档已移至左侧边栏。")
             col_btn1, col_btn2 = st.columns([1, 1])
             with col_btn1:
                 if st.button("🧠 生成/更新今日深度内参（含详细判断）", type="primary", use_container_width=True):
@@ -455,37 +478,26 @@ with tab1:
                         st.session_state["deep_report"] = generate_deep_daily_report(all_data)
             with col_btn2:
                 if "deep_report" in st.session_state and st.session_state["deep_report"]:
-                    if st.button("📥 保存最新内参到历史库", use_container_width=True):
+                    if st.button("📥 保存最新内参到侧边栏历史库", use_container_width=True):
                         with st.spinner("保存中..."):
                             save_res = save_deep_report_to_history(st.session_state["deep_report"])
                             if save_res == "success":
-                                st.success("✅ 已保存到历史库！")
+                                st.success("✅ 已保存到侧边栏历史归档！")
                                 time.sleep(1)
                                 st.rerun()
                             else:
                                 st.error(f"❌ 保存失败: {save_res}")
 
-            # 展示新生成的深度内参
             if "deep_report" in st.session_state and st.session_state["deep_report"]:
                 with st.container(border=True):
                     st.markdown(st.session_state["deep_report"])
             else:
-                # 默认展示历史库里最新的一条“非快讯”内参
-                internals = [i for i in history_data if not str(i.get('topic')).startswith("[快讯]")]
                 if internals:
                     with st.container(border=True):
-                        st.caption(f"历史内参记录：{internals[0].get('time', '')} | {internals[0].get('topic', '')}")
+                        st.caption(f"最新历史内参：{internals[0].get('time', '')} | {internals[0].get('topic', '')}")
                         st.markdown(str(internals[0].get("summary")))
                 else:
                     st.warning("暂无深度内参，请点击上方按钮生成。")
-
-            # 历史内参归档列表
-            internals = [i for i in history_data if not str(i.get('topic')).startswith("[快讯]")]
-            if len(internals) > 1:
-                st.markdown("#### 🗂️ 历史内参归档")
-                for item in internals[1:5]:
-                    with st.expander(f"🕒 {item.get('time', '未知')} | {item.get('topic', '无标题')}"):
-                        st.markdown(str(item.get("summary", "")))
 
         with tab_fl:
             if all_data:
