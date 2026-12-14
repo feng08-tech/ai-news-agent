@@ -124,11 +124,96 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
                 {"role": "system", "content": "你是一名严谨的军政与经济情报分析助手，只基于给定材料分析，不编造。"},
                 {"role": "user", "content": f"请基于以下内容进行分析。重点：{focus}\n\n{text}"}
             ],
-            temperature=0.3
+            temperature=0.3,
+            timeout=45
         )
         return resp.choices[0].message.content
     except Exception as e:
         return f"⚠️ AI 分析失败: {e}"
+
+# 【核心升级】生成详细、带明确判断的深度每日内参
+def generate_deep_daily_report(news_list):
+    if not news_list:
+        return "⚠️ 数据库中没有新闻数据，无法生成内参。"
+    
+    # 组装最新30条新闻上下文
+    context_lines = []
+    for idx, item in enumerate(news_list[:30], 1):
+        title = item.get("title", "无标题")
+        summary = item.get("summary", "无摘要")
+        source = item.get("source", "未知来源")
+        pub = str(item.get("published_at", ""))[:16]
+        ents = item.get("entities", "")
+        if isinstance(ents, list):
+            ent_str = ", ".join([e.get("text", "") for e in ents if isinstance(e, dict)])
+        else:
+            ent_str = str(ents)[:100]
+        context_lines.append(f"{idx}. [{pub}] 来源:{source} | 标题:{title} | 摘要:{summary} | 实体:{ent_str}")
+    
+    context_text = "\n".join(context_lines)
+    today_str = datetime.now().strftime("%Y年%m月%d日")
+    
+    prompt = f"""你是一名顶级开源情报（OSINT）与地缘战略首席分析师。请严格基于下面提供的 {len(context_lines)} 条真实情报库数据，撰写一份详尽的《全球军政与经济深度内参》（日期：{today_str}）。
+
+【情报原始数据】
+{context_text}
+
+【写作硬性要求】
+1. 禁止空泛套话，必须紧密引用上述具体新闻事实、来源和实体。
+2. 必须给出明确判断，不能模棱两可，每条判断标注置信度（高/中/低）。
+3. 必须按以下结构输出：
+
+# 《全球军政与经济深度内参》（{today_str}）
+
+## 一、核心研判与明确判断
+- 列出 3-5 条最重要的明确判断。
+- 格式：**判断X：……**（置信度：高/中/低）。**依据：**引用具体新闻事实与实体。
+
+## 二、重点情报详细梳理（按议题/区域）
+- 将新闻归纳为 3-4 个主要动向（如大国博弈、中东/亚太局势、军事装备与技术、经济与供应链等）。
+- 每个动向下列出具体事件：时间、来源、核心事实、涉及实体、潜在意图，不得一笔带过。
+
+## 三、多源对比与信息战倾向
+- 对比不同媒体/信源的报道侧重差异、矛盾点或叙事倾向；若单一信源为主，明确指出信息验证缺口。
+
+## 四、趋势推演与风险预警
+- **短期（1-7天）：** 可能出现的具体动作或舆论升温点。
+- **中期（1-3个月）：** 结构性趋势与连锁反应。
+- 标明最大风险点及触发条件。
+
+## 五、下一步关键观察指标
+- 列出 4-6 个可验证的具体观察信号（如某国舰队动向、特定机构声明、关键人物行程、相关实体热度变化等）。
+"""
+    try:
+        client = get_ai_client()
+        resp = client.chat.completions.create(
+            model=get_model_name(),
+            messages=[
+                {"role": "system", "content": "你是一名资深情报研判主管，分析必须详实、有证据链、有明确判断和推演。"},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.3,
+            timeout=90
+        )
+        return resp.choices[0].message.content
+    except Exception as e:
+        return f"⚠️ 深度内参生成失败: {e}"
+
+def save_deep_report_to_history(report_text):
+    if not base_url or not supabase_key:
+        return "error: 未配置 Supabase"
+    current_time = datetime.now().strftime("%Y-%m-%d %H:%M")
+    topic = f"[每日内参] 全球军政与经济深度内参 {datetime.now().strftime('%Y-%m-%d')}"
+    payload = {
+        "topic": topic,
+        "time": current_time,
+        "summary": report_text
+    }
+    try:
+        res = session.post(f"{base_url}/history", headers=HEADERS, json=payload, timeout=15)
+        return "success" if res.status_code in [200, 201] else f"error: {res.text}"
+    except Exception as e:
+        return f"error: {e}"
 
 def analyze_multi_source(topic: str, articles: list):
     if not articles:
@@ -152,7 +237,7 @@ def analyze_multi_source(topic: str, articles: list):
             model=get_model_name(),
             messages=[{"role": "system", "content": "你是一名资深的情报研判专家。"}, {"role": "user", "content": prompt}],
             temperature=0.2,
-            timeout=30
+            timeout=45
         )
         return resp.choices[0].message.content
     except Exception as e:
@@ -275,7 +360,7 @@ with tab1:
     st.subheader("📈 全球情报态势感知大屏")
     
     try:
-        res = session.get(f"{base_url}/news?select=*&limit=100", headers=HEADERS, timeout=10)
+        res = session.get(f"{base_url}/news?select=*&order=published_at.desc&limit=100", headers=HEADERS, timeout=10)
         all_data = res.json() if res.status_code == 200 else []
     except:
         all_data = []
@@ -285,7 +370,6 @@ with tab1:
     else:
         df_all = pd.DataFrame(all_data)
         
-        # 顶部核心指标卡
         col1, col2, col3, col4 = st.columns(4)
         col1.metric("总情报数", len(df_all))
         col2.metric("涉及信源", df_all['source'].nunique() if 'source' in df_all else 0)
@@ -297,12 +381,7 @@ with tab1:
                 all_entities.extend([item['text'] for item in ents if item['label'] in ['LOC', 'ORG', 'PERSON']])
             except: pass
         top_entity = pd.Series(all_entities).value_counts().index[0] if all_entities else "无"
-        
-        if top_entity != "无":
-            top_entity_zh = translate_titles((top_entity,))[0]
-        else:
-            top_entity_zh = "无"
-            
+        top_entity_zh = translate_titles((top_entity,))[0] if top_entity != "无" else "无"
         col3.metric("当前热点实体", top_entity_zh)
         
         today = datetime.now().strftime("%Y-%m-%d")
@@ -311,9 +390,7 @@ with tab1:
 
         st.divider()
 
-        # 图表区
         c_left, c_right = st.columns(2)
-        
         with c_left:
             st.markdown("**📊 情报趋势变化**")
             if 'published_at' in df_all:
@@ -337,12 +414,10 @@ with tab1:
 
         st.divider()
         
-        # 底部：高频实体 TOP 10 柱状图（全中文汉化版）
         st.markdown("**🔥 高频热词（机构/地点/人物）**")
         if all_entities:
             entity_counts = pd.Series(all_entities).value_counts().head(10).reset_index()
             entity_counts.columns = ['实体', '出现次数']
-            
             raw_ents = entity_counts['实体'].tolist()
             trans_ents = translate_titles(tuple(raw_ents))
             entity_counts['实体'] = trans_ents 
@@ -363,23 +438,56 @@ with tab1:
         st.divider()
         st.subheader("📄 历史情报内参库")
         
-        # 拉取 history 表的数据（作为每日内参）
         try:
             res_history = session.get(f"{base_url}/history?select=*&order=time.desc", headers=HEADERS, timeout=10)
             history_data = res_history.json() if res_history.status_code == 200 else []
         except:
             history_data = []
             
-        tab_in, tab_fl = st.tabs(["📄 每日内参", "⚡ 外媒快讯"])
+        tab_in, tab_fl = st.tabs(["📄 每日深度内参", "⚡ 外媒快讯"])
+        
         with tab_in:
-            internals = [i for i in history_data if not str(i.get('topic')).startswith("[快讯]")]
-            if internals:
-                with st.container(border=True): st.markdown(str(internals[0].get("summary")))
+            st.info("当前每日内参由最新情报库动态生成，包含详细事实与明确判断推演。")
+            col_btn1, col_btn2 = st.columns([1, 1])
+            with col_btn1:
+                if st.button("🧠 生成/更新今日深度内参（含详细判断）", type="primary", use_container_width=True):
+                    with st.spinner("AI 正在结合最新情报撰写深度内参，约需 20-40 秒..."):
+                        st.session_state["deep_report"] = generate_deep_daily_report(all_data)
+            with col_btn2:
+                if "deep_report" in st.session_state and st.session_state["deep_report"]:
+                    if st.button("📥 保存最新内参到历史库", use_container_width=True):
+                        with st.spinner("保存中..."):
+                            save_res = save_deep_report_to_history(st.session_state["deep_report"])
+                            if save_res == "success":
+                                st.success("✅ 已保存到历史库！")
+                                time.sleep(1)
+                                st.rerun()
+                            else:
+                                st.error(f"❌ 保存失败: {save_res}")
+
+            # 展示新生成的深度内参
+            if "deep_report" in st.session_state and st.session_state["deep_report"]:
+                with st.container(border=True):
+                    st.markdown(st.session_state["deep_report"])
             else:
-                st.info("暂无长篇内参。请在前面的页面点击【📥 存入情报库】生成内参。")
-                
+                # 默认展示历史库里最新的一条“非快讯”内参
+                internals = [i for i in history_data if not str(i.get('topic')).startswith("[快讯]")]
+                if internals:
+                    with st.container(border=True):
+                        st.caption(f"历史内参记录：{internals[0].get('time', '')} | {internals[0].get('topic', '')}")
+                        st.markdown(str(internals[0].get("summary")))
+                else:
+                    st.warning("暂无深度内参，请点击上方按钮生成。")
+
+            # 历史内参归档列表
+            internals = [i for i in history_data if not str(i.get('topic')).startswith("[快讯]")]
+            if len(internals) > 1:
+                st.markdown("#### 🗂️ 历史内参归档")
+                for item in internals[1:5]:
+                    with st.expander(f"🕒 {item.get('time', '未知')} | {item.get('topic', '无标题')}"):
+                        st.markdown(str(item.get("summary", "")))
+
         with tab_fl:
-            # 【核心修复】直接展示 news 表里最新抓取的 5 条数据，不再需要手动存入
             if all_data:
                 latest_5 = all_data[:5]
                 for item in latest_5:
