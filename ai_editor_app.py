@@ -737,14 +737,14 @@ with st.sidebar:
     if not internals:
         st.info("暂无历史内参归档。")
     else:
-        for item in internals[:10]:
+        for idx_h, item in enumerate(internals[:10]):
             topic_str = str(item.get("topic", "无标题"))
             short_title = topic_str[:22] + "..." if len(topic_str) > 22 else topic_str
-            key_id = item.get("id", stable_key(topic_str))
+            key_id = item.get("id", stable_key(f"{topic_str}_{idx_h}"))
             with st.expander(f"🕒 {item.get('time', '未知')} | {short_title}"):
                 st.markdown(f"**标题：** {topic_str}")
                 st.markdown(str(item.get("summary") or "无内容"))
-                if st.button("🗑️ 删除此归档", key=f"del_{key_id}"):
+                if st.button("🗑️ 删除此归档", key=f"del_{idx_h}_{key_id}"):
                     try:
                         session.delete(f"{base_url}/history?id=eq.{item.get('id')}", headers=HEADERS)
                         st.rerun()
@@ -894,8 +894,11 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
         )
 
     start = (page - 1) * page_size
-    for it in filtered[start:start + page_size]:
-        render_news_item(it, prefix=prefix, show_similarity=show_similarity)
+    page_items = filtered[start:start + page_size]
+    for idx, it in enumerate(page_items):
+        # 核心修复：注入唯一索引前缀，避免重复标题/链接导致 StreamlitDuplicateElementKey
+        unique_prefix = f"{prefix}_{start + idx}"
+        render_news_item(it, prefix=unique_prefix, show_similarity=show_similarity)
 
 # ================= 9. 导航 =================
 st.markdown("""
@@ -1055,7 +1058,7 @@ if nav == "📊 情报大屏":
                 cluster_sources_zh = [zh_source_name(s) for s in cluster_sources_en]
                 times = [str(x.get("published_at", ""))[:16] for x in cl["items"] if x.get("published_at")]
 
-                ck = stable_key("cluster_" + str(cluster_titles[:2]))
+                ck = stable_key(f"cluster_{ci}_{str(cluster_titles[:2])}")
                 with st.container(border=True):
                     st.markdown(f"#### 🧩 事件聚合 #{ci+1}：{main_zh}")
                     if main_zh != cluster_titles[0]:
