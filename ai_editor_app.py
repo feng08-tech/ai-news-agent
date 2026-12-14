@@ -150,9 +150,13 @@ def parse_entities(val):
 def is_noise_title(title):
     lower = str(title).lower()
     noise = [
-        "football", "nfl", "nba", "army navy game", "army-navy", "olympic",
+        "football", "nfl", "nba", "mlb", "nhl",
+        "army navy game", "army-navy", "army navy", "army beats navy", "navy beats army",
+        "ncaa", "espn", "cbs sports", "olympic",
         "soccer", "basketball", "baseball", "hockey", "tennis", "golf",
-        "橄榄球", "足球", "篮球", "网球", "高尔夫", "奥运", "娱乐", "明星", "综艺"
+        "橄榄球", "足球", "篮球", "网球", "高尔夫", "棒球", "冰球", "排球",
+        "乒乓", "羽毛", "奥运", "金牌", "夺冠", "季后赛", "总决赛",
+        "娱乐", "明星", "综艺"
     ]
     return any(w in lower for w in noise)
 
@@ -174,6 +178,16 @@ OFFICIAL_KEYS = ["gov", "mil", "mod", "whitehouse", "un.org", "nato", "defense.g
 WIRE_KEYS = ["reuters", "apnews", "afp", "bloomberg", "xinhua", "路透", "美联社", "法新社", "彭博"]
 MAINSTREAM_KEYS = ["nytimes", "wsj", "bbc", "cnn", "theguardian", "economist", "ft.com", "usni", "defensenews", "cnbc", "aljazeera", "环球", "观察者", "财新", "澎湃", "上观", "第一财经", "纽约时报", "华尔街日报", "经济学人", "金融时报"]
 
+SOURCE_ZH_MAP = {
+    "Google News": "谷歌新闻",
+    "国内综合资讯": "国内综合资讯",
+    "U.S. Department of War (.gov)": "美国战争部（官方）",
+    "CBS Sports": "CBS体育",
+    "ESPN": "ESPN体育",
+    "NCAA.com": "NCAA官网",
+    "Spectrum News": "Spectrum新闻"
+}
+
 def extract_media(title, source=""):
     t = str(title or "")
     if " - " in t:
@@ -181,6 +195,9 @@ def extract_media(title, source=""):
         if 1 < len(tail) < 50:
             return tail
     return str(source or "未知信源")
+
+def zh_source_name(name):
+    return SOURCE_ZH_MAP.get(str(name).strip(), str(name).strip())
 
 def get_source_level(title, source=""):
     media = extract_media(title, source)
@@ -431,7 +448,10 @@ def hybrid_search(query):
 
     if kw:
         try:
-            r = session.get(f"{base_url}/news?select=*&or=(title.ilike.*{kw}*,content.ilike.*{kw}*,summary.ilike.*{kw}*)&limit=30", headers=HEADERS, timeout=12)
+            r = session.get(
+                f"{base_url}/news?select=*&or=(title.ilike.*{kw}*,content.ilike.*{kw}*,summary.ilike.*{kw}*)&limit=30",
+                headers=HEADERS, timeout=12
+            )
             if r.status_code == 200:
                 kw_results = r.json()
         except Exception:
@@ -440,7 +460,11 @@ def hybrid_search(query):
     if model:
         try:
             embedding = list(model.embed([query]))[0].tolist()
-            r = session.post(f"{base_url}/rpc/match_news", headers=HEADERS, json={"query_embedding": embedding, "match_threshold": 0.12, "match_count": 25}, timeout=12)
+            r = session.post(
+                f"{base_url}/rpc/match_news", headers=HEADERS,
+                json={"query_embedding": embedding, "match_threshold": 0.12, "match_count": 25},
+                timeout=12
+            )
             if r.status_code == 200:
                 sem_results = r.json()
         except Exception:
@@ -526,7 +550,9 @@ def tokenize_title(title):
 
 def cluster_news(items, max_clusters=6):
     clusters = []
-    for it in items[:80]:
+    for it in items[:120]:
+        if is_noise_title(it.get("title", "")):
+            continue
         ents = {e.get("text", "").lower() for e in parse_entities(it.get("entities")) if e.get("text")}
         toks = tokenize_title(it.get("title", ""))
         placed = False
@@ -694,7 +720,11 @@ with st.sidebar:
             st.error("未配置 WECOM_WEBHOOK")
         else:
             try:
-                r = session.post(wecom_webhook, json={"msgtype": "markdown", "markdown": {"content": "### 🔔 情报系统测试\n> 企业微信推送通道已成功打通！"}}, timeout=10)
+                r = session.post(
+                    wecom_webhook,
+                    json={"msgtype": "markdown", "markdown": {"content": "### 🔔 情报系统测试\n> 企业微信推送通道已成功打通！"}},
+                    timeout=10
+                )
                 if r.status_code == 200 and r.json().get("errcode") == 0:
                     st.success("测试消息已发送！")
                 else:
@@ -789,7 +819,9 @@ def render_news_item(item, prefix="item", show_similarity=False, allow_push=True
             if st.button("🧠 智能研判", key=f"btn_assess_{k}", use_container_width=True, type="primary"):
                 if consume_llm():
                     with st.spinner("正在生成结构化智能研判..."):
-                        st.session_state[assess_key] = generate_smart_assessment(title, content if content else summary, source, url)
+                        st.session_state[assess_key] = generate_smart_assessment(
+                            title, content if content else summary, source, url
+                        )
 
         cross_key = f"cross_{k}"
         with c3:
@@ -1013,22 +1045,43 @@ if nav == "📊 情报大屏":
             st.info("暂无事件聚类。")
         else:
             for ci, cl in enumerate(clusters):
-                cluster_titles = [x.get("title", "") for x in cl["items"]]
-                cluster_sources = sorted({extract_media(x.get("title", ""), x.get("source", "")) for x in cl["items"]})
+                cluster_titles = [x.get("title", "") for x in cl["items"] if x.get("title")]
+                if not cluster_titles:
+                    continue
+                translated_cluster_titles = translate_titles(tuple(cluster_titles[:8]))
+                main_zh = translated_cluster_titles[0] if translated_cluster_titles else cluster_titles[0]
+
+                cluster_sources_en = sorted({extract_media(x.get("title", ""), x.get("source", "")) for x in cl["items"]})
+                cluster_sources_zh = [zh_source_name(s) for s in cluster_sources_en]
                 times = [str(x.get("published_at", ""))[:16] for x in cl["items"] if x.get("published_at")]
+
                 ck = stable_key("cluster_" + str(cluster_titles[:2]))
                 with st.container(border=True):
-                    st.markdown(f"#### 🧩 事件聚合 #{ci+1}：{cluster_titles[0]}")
-                    st.caption(f"相关信源数：{len(cluster_sources)} | 首现：{min(times) if times else '未知'} | 最新：{max(times) if times else '未知'}")
-                    st.markdown("**涉及信源：** " + "、".join(cluster_sources[:8]))
-                    with st.expander("查看该事件多源标题对比"):
-                        for t in cluster_titles[:8]:
-                            st.markdown(f"- {t}")
+                    st.markdown(f"#### 🧩 事件聚合 #{ci+1}：{main_zh}")
+                    if main_zh != cluster_titles[0]:
+                        st.caption(f"原文标题：{cluster_titles[0]}")
+
+                    st.caption(
+                        f"相关信源数：{len(cluster_sources_zh)} | 首现：{min(times) if times else '未知'} | 最新：{max(times) if times else '未知'}"
+                    )
+                    st.markdown("**涉及信源：** " + "、".join(cluster_sources_zh[:8]))
+
+                    with st.expander("查看该事件多源标题对比（中英对照）"):
+                        for idx_t, t_en in enumerate(cluster_titles[:8]):
+                            t_zh = translated_cluster_titles[idx_t] if idx_t < len(translated_cluster_titles) else t_en
+                            st.markdown(f"- **{t_zh}**")
+                            if t_zh != t_en:
+                                st.caption(f"  原文：{t_en}")
+
                     cross_key = f"cluster_cross_{ck}"
                     if st.button("🕵️‍♂️ 对该事件进行多源交叉研判", key=f"btn_cluster_{ck}"):
                         if consume_llm():
                             with st.spinner("正在多源交叉研判..."):
-                                st.session_state[cross_key] = analyze_multi_source(cluster_titles[0], tuple(cluster_titles[:6]))
+                                st.session_state[cross_key] = analyze_multi_source(
+                                    main_zh,
+                                    tuple(translated_cluster_titles[:6]) if translated_cluster_titles else tuple(cluster_titles[:6])
+                                )
+
                     if cross_key in st.session_state:
                         with st.container(border=True):
                             st.markdown(st.session_state[cross_key])
@@ -1135,7 +1188,11 @@ elif nav == "🎯 重点追踪":
                 if not arts:
                     st.info("暂无相关最新情报。")
                 else:
-                    dates = [parse_time(a.get("seendate") or a.get("published_at")).date() for a in arts if parse_time(a.get("seendate") or a.get("published_at"))]
+                    dates = [
+                        parse_time(a.get("seendate") or a.get("published_at")).date()
+                        for a in arts
+                        if parse_time(a.get("seendate") or a.get("published_at"))
+                    ]
                     if dates:
                         tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
                         tfig = px.bar(tdf, x="date", y="数量", title="专题热度趋势", color_discrete_sequence=["#10b981"])
@@ -1195,7 +1252,10 @@ elif nav == "🛰️ AI 语义检索":
                     results = []
                     if base_url and kw:
                         try:
-                            r = session.get(f"{base_url}/news?select=*&or=(title.ilike.*{kw}*,content.ilike.*{kw}*,summary.ilike.*{kw}*)&limit=30", headers=HEADERS, timeout=12)
+                            r = session.get(
+                                f"{base_url}/news?select=*&or=(title.ilike.*{kw}*,content.ilike.*{kw}*,summary.ilike.*{kw}*)&limit=30",
+                                headers=HEADERS, timeout=12
+                            )
                             if r.status_code == 200:
                                 results = r.json()
                                 for it in results:
