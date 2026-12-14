@@ -279,7 +279,6 @@ def translate_titles(titles_tuple):
         return []
     cleaned = [str(t).replace("\n", " ").strip() for t in titles_tuple]
     result = list(cleaned)
-    # 已经是中文的标题直接保留，只翻译纯英文/无中文标题
     need_idx = [i for i, t in enumerate(cleaned) if t and not re.search(r"[\u4e00-\u9fff]", t)]
     if not need_idx:
         return result
@@ -316,7 +315,6 @@ def translate_titles(titles_tuple):
             if tr:
                 result[need_idx[0]] = tr
         else:
-            # 行数不匹配时逐条兜底翻译，避免直接回退成英文
             for idx, orig in zip(need_idx, to_tr):
                 try:
                     r2 = client.chat.completions.create(
@@ -393,12 +391,12 @@ def is_domestic_only_item(it):
     foreign_markers = [
         "美国", "白宫", "特朗普", "拜登", "俄罗斯", "普京", "乌克兰", "北约", "欧盟", "欧洲",
         "中东", "伊朗", "以色列", "加沙", "红海", "叙利亚", "沙特", "土耳其",
-        "日本", "韩国", "朝鲜", "印度", "台海", "台湾", "南海", "菲律宾", "东盟", "印太",
+        "日本", "东京", "韩国", "朝鲜", "印度", "台海", "台湾", "南海", "菲律宾", "东盟", "印太",
         "全球", "国际", "世界", "联合国", "制裁", "峰会", "大选", "五角大楼",
         "united states", "u.s.", "usa", "trump", "white house", "biden",
         "russia", "putin", "ukraine", "nato", "eu", "europe",
         "middle east", "iran", "israel", "gaza", "red sea",
-        "japan", "korea", "india", "taiwan", "south china sea", "indo-pacific",
+        "japan", "tokyo", "korea", "india", "taiwan", "south china sea", "indo-pacific",
         "global", "world", "united nations", "sanction", "tariff", "oil", "opec",
         "semiconductor", "ai chips", "nvidia", "pentagon", "defense", "military"
     ]
@@ -408,9 +406,9 @@ def is_domestic_only_item(it):
 
 def fetch_global_rss_for_brief():
     queries = [
-        ('(geopolitics OR military OR defense OR NATO OR Russia OR Ukraine OR "Middle East" OR Iran OR Israel OR Taiwan OR "South China Sea") when:2d', False, "Google News Global"),
+        ('(geopolitics OR military OR defense OR NATO OR Russia OR Ukraine OR "Middle East" OR Iran OR Israel OR Taiwan OR "South China Sea" OR Japan) when:2d', False, "Google News Global"),
         ('(global economy OR inflation OR tariffs OR semiconductor OR "AI chips" OR energy OR oil OR OPEC) when:2d', False, "Google News Global"),
-        ('国际 军事 OR 地缘 OR 外交 OR 冲突 OR 制裁 OR 峰会 OR 美国 OR 俄罗斯 OR 中东 OR 欧洲 OR 印太 when:2d', True, "Google News 中文国际"),
+        ('国际 军事 OR 地缘 OR 外交 OR 冲突 OR 制裁 OR 峰会 OR 美国 OR 俄罗斯 OR 中东 OR 欧洲 OR 印太 OR 日本 when:2d', True, "Google News 中文国际"),
     ]
     out = []
     seen = set()
@@ -423,6 +421,23 @@ def fetch_global_rss_for_brief():
                 seen.add(key)
                 out.append(a)
     return out
+
+def fetch_japan_comprehensive():
+    q_cn = '日本 (首相 OR 自民党 OR 内阁 OR 防卫省 OR 自卫队 OR 军事 OR 外交 OR 经济 OR 央行 OR 安保 OR 中日 OR 日美 OR 政策 OR 科技 OR 社会) when:3d'
+    q_en = '(Japan OR Tokyo OR "Japanese government" OR "Self-Defense Forces" OR "Bank of Japan") (policy OR defense OR military OR economy OR diplomacy OR China OR US OR trade OR society) when:3d'
+    res_cn = fetch_google_rss(q_cn, is_cn=True, max_records=18)
+    res_en = fetch_google_rss(q_en, is_cn=False, max_records=12)
+    merged = []
+    seen = set()
+    for a in res_cn + res_en:
+        key = str(a.get("url") or a.get("title")).strip()
+        if key and key not in seen:
+            if a.get("source") == "Google News":
+                a["source"] = "Google News（日本/英文）"
+            seen.add(key)
+            merged.append(a)
+    merged.sort(key=lambda x: item_time(x).timestamp() if item_time(x) else 0, reverse=True)
+    return merged
 
 def build_daily_news_pool(scope="🌍 全球+国内综合"):
     merged = {}
@@ -478,7 +493,7 @@ def generate_deep_daily_report(news_list, scope="🌍 全球+国内综合"):
         focus_req = "重点聚焦中国国内政策、宏观经济、产业科技、国防外交与社情动态。"
     else:
         report_title = "《全球政军与国内政经深度内参》"
-        focus_req = "必须同时覆盖全球主要地区（美国/欧洲/俄罗斯与乌克兰/中东/印太/台海/南海/全球南方）与中国国内政经动向，禁止只写单一国内议题。"
+        focus_req = "必须同时覆盖全球主要地区（美国/欧洲/俄罗斯与乌克兰/中东/印太/日本/台海/南海/全球南方）与中国国内政经动向，禁止只写单一国内议题。"
 
     lines = []
     for idx, item in enumerate(news_list[:38], 1):
@@ -505,7 +520,7 @@ def generate_deep_daily_report(news_list, scope="🌍 全球+国内综合"):
 引用具体事实与来源，判断必须明确并标注置信度（高/中/低），按以下五部分输出：
 1. 全球核心研判与明确判断（若为国内范围则改为国内核心研判）
 2. 重点情报详细梳理：
-   - 🌍 全球地缘与大国博弈（美国/欧洲/俄乌/中东/印太/台海/南海等）
+   - 🌍 全球地缘与大国博弈（美国/欧洲/俄乌/中东/印太/日本/台海/南海等）
    - ⚔️ 军事、国防与安全动态
    - 💻 全球科技、AI算力与半导体供应链
    - 📈 全球经济、能源、金融与贸易政策
@@ -1052,7 +1067,6 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
     start = (page - 1) * page_size
     page_items = filtered[start:start + page_size]
 
-    # 批量翻译当前页标题，确保英文标题全部转为中文主标题
     raw_titles = tuple([str(it.get("title", "")).replace("\n", " ").strip() for it in page_items])
     zh_titles = translate_titles(raw_titles) if raw_titles else []
     zh_map = {raw_titles[i]: zh_titles[i] for i in range(min(len(raw_titles), len(zh_titles)))}
@@ -1380,6 +1394,7 @@ elif nav == "🧩 事件聚合与验证":
 elif nav == "🎯 重点追踪":
     st.subheader("🎯 重点人物、国内议题与全球核心赛道追踪")
     targets = [
+        ("🇯🇵 日本全动态（政军经外）", '日本 首相 OR 自民党 OR 防卫省 OR 自卫队 OR 日美同盟 OR 中日关系 OR 日本央行 OR 经济 OR 外交', True),
         ("🇺🇸 美国总统/白宫", '"US President" OR "President Trump" OR "Donald Trump" OR "White House"', False),
         ("🇷🇺 普京/俄罗斯", '"Vladimir Putin" OR "President Putin" OR Kremlin', False),
         ("🇺🇸 黄仁勋/Nvidia", '"Jensen Huang" OR "Nvidia CEO"', False),
@@ -1400,7 +1415,10 @@ elif nav == "🎯 重点追踪":
             with c_btn:
                 if st.button("🔄 获取最新情报", key=f"btn_{stable_key(title)}", use_container_width=True):
                     with st.spinner("抓取中..."):
-                        st.session_state[tk] = fetch_google_rss(query, is_cn=is_cn, max_records=8)
+                        if title.startswith("🇯🇵 日本全动态"):
+                            st.session_state[tk] = fetch_japan_comprehensive()
+                        else:
+                            st.session_state[tk] = fetch_google_rss(query, is_cn=is_cn, max_records=8)
                         st.session_state[f"{tk}_page"] = 1
 
             if tk in st.session_state:
