@@ -180,6 +180,8 @@ MAINSTREAM_KEYS = ["nytimes", "wsj", "bbc", "cnn", "theguardian", "economist", "
 
 SOURCE_ZH_MAP = {
     "Google News": "谷歌新闻",
+    "Google News Global": "谷歌新闻（全球）",
+    "Google News 中文国际": "谷歌新闻（中文国际）",
     "国内综合资讯": "国内综合资讯",
     "U.S. Department of War (.gov)": "美国战争部（官方）",
     "CBS Sports": "CBS体育",
@@ -340,27 +342,135 @@ def analyze_multi_source(topic, titles_tuple):
     except Exception as e:
         return f"⚠️ 多源研判失败: {e}"
 
-def generate_deep_daily_report(news_list):
+def is_domestic_only_item(it):
+    title = str(it.get("title", ""))
+    src = str(it.get("source", ""))
+    text = f"{title} {src}".lower()
+    foreign_markers = [
+        "美国", "白宫", "特朗普", "拜登", "俄罗斯", "普京", "乌克兰", "北约", "欧盟", "欧洲",
+        "中东", "伊朗", "以色列", "加沙", "红海", "叙利亚", "沙特", "土耳其",
+        "日本", "韩国", "朝鲜", "印度", "台海", "台湾", "南海", "菲律宾", "东盟", "印太",
+        "全球", "国际", "世界", "联合国", "制裁", "峰会", "大选", "五角大楼",
+        "united states", "u.s.", "usa", "trump", "white house", "biden",
+        "russia", "putin", "ukraine", "nato", "eu", "europe",
+        "middle east", "iran", "israel", "gaza", "red sea",
+        "japan", "korea", "india", "taiwan", "south china sea", "indo-pacific",
+        "global", "world", "united nations", "sanction", "tariff", "oil", "opec",
+        "semiconductor", "ai chips", "nvidia", "pentagon", "defense", "military"
+    ]
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", title))
+    has_foreign = any(m in text for m in foreign_markers)
+    return has_cjk and not has_foreign
+
+def fetch_global_rss_for_brief():
+    queries = [
+        ('(geopolitics OR military OR defense OR NATO OR Russia OR Ukraine OR "Middle East" OR Iran OR Israel OR Taiwan OR "South China Sea") when:2d', False, "Google News Global"),
+        ('(global economy OR inflation OR tariffs OR semiconductor OR "AI chips" OR energy OR oil OR OPEC) when:2d', False, "Google News Global"),
+        ('国际 军事 OR 地缘 OR 外交 OR 冲突 OR 制裁 OR 峰会 OR 美国 OR 俄罗斯 OR 中东 OR 欧洲 OR 印太 when:2d', True, "Google News 中文国际"),
+    ]
+    out = []
+    seen = set()
+    for q, is_cn, src_name in queries:
+        arts = fetch_google_rss(q, is_cn=is_cn, max_records=12)
+        for a in arts:
+            key = str(a.get("url") or a.get("title")).strip()
+            if key and key not in seen:
+                a["source"] = src_name
+                seen.add(key)
+                out.append(a)
+    return out
+
+def build_daily_news_pool(scope="🌍 全球+国内综合"):
+    merged = {}
+    seen_titles = set()
+
+    # 先放入数据库现有数据
+    for it in (all_data or []):
+        title = str(it.get("title", "")).strip()
+        if not title or is_noise_title(title):
+            continue
+        key = str(it.get("url") or title).strip()
+        if key and key not in merged:
+            merged[key] = it
+            seen_titles.add(title.lower())
+
+    # 全球范围时，自动补充实时全球 RSS
+    if scope in ["🌍 全球+国内综合", "🌍 全球军政与地缘战略"]:
+        for it in fetch_global_rss_for_brief():
+            title = str(it.get("title", "")).strip()
+            if not title or is_noise_title(title):
+                continue
+            key = str(it.get("url") or title).strip()
+            if key not in merged and title.lower() not in seen_titles:
+                merged[key] = it
+                seen_titles.add(title.lower())
+
+    pool = list(merged.values())
+    global_items = [it for it in pool if not is_domestic_only_item(it)]
+    domestic_items = [it for it in pool if is_domestic_only_item(it)]
+
+    # 按时间排序
+    global_items.sort(key=lambda x: item_time(x).timestamp() if item_time(x) else 0, reverse=True)
+    domestic_items.sort(key=lambda x: item_time(x).timestamp() if item_time(x) else 0, reverse=True)
+
+    if scope == "🌍 全球军政与地缘战略":
+        return global_items[:35] if global_items else pool[:35]
+    elif scope == "🇨🇳 国内政经与战略动态":
+        return domestic_items[:35] if domestic_items else pool[:35]
+    else:
+        # 全球+国内综合：均衡配比，防止国内条目挤占全球条目
+        picked = []
+        g_limit = min(len(global_items), 24)
+        d_limit = min(len(domestic_items), 14)
+        picked.extend(global_items[:g_limit])
+        picked.extend(domestic_items[:d_limit])
+        # 交替排序展示
+        return picked[:38] if picked else pool[:35]
+
+def generate_deep_daily_report(news_list, scope="🌍 全球+国内综合"):
     if not news_list:
-        return "⚠️ 数据库中没有新闻数据。"
+        return "⚠️ 没有可用于生成内参的情报数据。"
+
+    if scope == "🌍 全球军政与地缘战略":
+        report_title = "《全球军政与地缘战略动态深度内参》"
+        focus_req = "重点聚焦全球地缘博弈、大国关系、军事国防、局部冲突、制裁与能源航道安全，同时兼顾全球科技与经贸对安全格局的影响。"
+    elif scope == "🇨🇳 国内政经与战略动态":
+        report_title = "《国内政经与战略动态深度内参》"
+        focus_req = "重点聚焦中国国内政策、宏观经济、产业科技、国防外交与社情动态。"
+    else:
+        report_title = "《全球政军与国内政经深度内参》"
+        focus_req = "必须同时覆盖全球主要地区（美国/欧洲/俄罗斯与乌克兰/中东/印太/台海/南海/全球南方）与中国国内政经动向，禁止只写单一国内议题。"
+
     lines = []
-    for idx, item in enumerate(news_list[:25], 1):
+    for idx, item in enumerate(news_list[:38], 1):
         title = item.get("title", "无标题")
-        summary = item.get("summary", "无摘要")
+        summary = item.get("summary", "")
         source = item.get("source", "未知来源")
-        pub = str(item.get("published_at", ""))[:16]
+        pub = str(item.get("published_at") or item.get("seendate") or "")[:16]
         lvl = get_source_level(title, source)["label"]
-        lines.append(f"{idx}. [{pub}] 来源:{source}（{lvl}）| 标题:{title} | 摘要:{summary}")
+        region_tag = "国内" if is_domestic_only_item(item) else "全球/国际"
+        lines.append(f"{idx}. [{pub}] [{region_tag}] 来源:{source}（{lvl}）| 标题:{title} | 摘要:{summary or '无'}")
+
     context = "\n".join(lines)
     today_str = datetime.now().strftime("%Y年%m月%d日")
-    prompt = f"""你是一名顶级开源情报首席分析师。请严格基于以下 {len(lines)} 条情报库数据，撰写《全球军政与国内政经深度内参》（{today_str}）。
+
+    prompt = f"""你是一名顶级开源情报首席分析师。请严格基于以下 {len(lines)} 条情报数据，撰写{report_title}（{today_str}）。
+
+【范围要求】
+{focus_req}
 
 【情报数据】
 {context}
 
-要求：引用具体事实来源，判断必须明确并标注置信度（高/中/低），按五部分输出：
-1. 核心研判与明确判断
-2. 重点情报详细梳理（按政策/经济/科技/军事/社会板块）
+【输出要求】
+引用具体事实与来源，判断必须明确并标注置信度（高/中/低），按以下五部分输出：
+1. 全球核心研判与明确判断（若为国内范围则改为国内核心研判）
+2. 重点情报详细梳理：
+   - 🌍 全球地缘与大国博弈（美国/欧洲/俄乌/中东/印太/台海/南海等）
+   - ⚔️ 军事、国防与安全动态
+   - 💻 全球科技、AI算力与半导体供应链
+   - 📈 全球经济、能源、金融与贸易政策
+   - 🇨🇳 中国国内政经与政策动态
 3. 多源对比与舆论倾向
 4. 趋势推演与风险预警（短期1-7天、中期1-3月、A/B/C情景）
 5. 下一步关键观察指标
@@ -369,18 +479,18 @@ def generate_deep_daily_report(news_list):
         client = get_ai_client()
         resp = client.chat.completions.create(
             model=get_model_name(),
-            messages=[{"role": "system", "content": "你是资深情报研判主管。"}, {"role": "user", "content": prompt}],
-            temperature=0.3, timeout=45
+            messages=[{"role": "system", "content": "你是资深全球政军与地缘情报研判主管，擅长跨区域综合研判。"}, {"role": "user", "content": prompt}],
+            temperature=0.3, timeout=50
         )
         return resp.choices[0].message.content
     except Exception as e:
         return f"⚠️ 深度内参生成失败: {e}"
 
-def save_deep_report_to_history(report_text):
+def save_deep_report_to_history(report_text, scope="🌍 全球+国内综合"):
     if not base_url or not supabase_key:
         return "error: 未配置 Supabase"
     payload = {
-        "topic": f"[每日内参] 全球军政与国内政经深度内参 {datetime.now().strftime('%Y-%m-%d')}",
+        "topic": f"[每日内参][{scope}] 全球军政与国内政经深度内参 {datetime.now().strftime('%Y-%m-%d')}",
         "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "summary": report_text
     }
@@ -896,7 +1006,6 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
     start = (page - 1) * page_size
     page_items = filtered[start:start + page_size]
     for idx, it in enumerate(page_items):
-        # 核心修复：注入唯一索引前缀，避免重复标题/链接导致 StreamlitDuplicateElementKey
         unique_prefix = f"{prefix}_{start + idx}"
         render_news_item(it, prefix=unique_prefix, show_similarity=show_similarity)
 
@@ -1094,27 +1203,49 @@ if nav == "📊 情报大屏":
         tab_in, tab_fl = st.tabs(["📄 每日深度内参", "⚡ 国内快讯"])
 
         with tab_in:
+            scope = st.radio(
+                "内参覆盖范围",
+                ["🌍 全球+国内综合", "🌍 全球军政与地缘战略", "🇨🇳 国内政经与战略动态"],
+                horizontal=True,
+                key="brief_scope"
+            )
+
             c_btn1, c_btn2, c_btn3 = st.columns(3)
             with c_btn1:
                 if st.button("🧠 生成/更新今日深度内参", type="primary", use_container_width=True):
                     if consume_llm():
-                        with st.spinner("AI 正在撰写深度内参..."):
-                            st.session_state["deep_report"] = generate_deep_daily_report(filtered_all)
+                        with st.spinner("正在汇聚全球与国内最新情报并生成深度内参..."):
+                            daily_pool = build_daily_news_pool(scope)
+                            st.session_state["deep_report"] = generate_deep_daily_report(daily_pool, scope)
+                            st.session_state["deep_report_scope"] = scope
             with c_btn2:
                 if st.session_state.get("deep_report"):
                     if st.button("📥 保存内参到侧边栏历史库", use_container_width=True):
                         with st.spinner("保存中..."):
-                            save_res = save_deep_report_to_history(st.session_state["deep_report"])
+                            save_scope = st.session_state.get("deep_report_scope", scope)
+                            save_res = save_deep_report_to_history(st.session_state["deep_report"], save_scope)
                             if save_res == "success":
                                 st.success("✅ 已保存到侧边栏历史归档！")
                                 time.sleep(1)
                                 st.rerun()
                             else:
                                 st.error(f"❌ 保存失败: {save_res}")
+
+            # 按当前范围匹配历史内参
+            if scope == "🌍 全球军政与地缘战略":
+                matched_internals = [i for i in internals if "全球" in str(i.get("topic", "")) or "地缘" in str(i.get("topic", "")) or "军政" in str(i.get("topic", ""))]
+                export_title = "全球军政与地缘战略动态深度内参"
+            elif scope == "🇨🇳 国内政经与战略动态":
+                matched_internals = [i for i in internals if "国内" in str(i.get("topic", "")) or "中国" in str(i.get("topic", ""))]
+                export_title = "国内政经与战略动态深度内参"
+            else:
+                matched_internals = [i for i in internals if "综合" in str(i.get("topic", "")) or "全球" in str(i.get("topic", ""))]
+                export_title = "全球政军与国内政经深度内参"
+
             with c_btn3:
-                current_report = st.session_state.get("deep_report") or (internals[0].get("summary") if internals else "")
+                current_report = st.session_state.get("deep_report") or (matched_internals[0].get("summary") if matched_internals else "")
                 if current_report:
-                    brief_md = make_brief_markdown("全球军政与国内政经深度内参", filtered_all, current_report)
+                    brief_md = make_brief_markdown(export_title, all_data[:30], current_report)
                     st.download_button(
                         "📥 导出深度内参简报", data=brief_md,
                         file_name=f"daily_brief_{datetime.now().strftime('%Y%m%d')}.md",
@@ -1123,14 +1254,19 @@ if nav == "📊 情报大屏":
 
             if st.session_state.get("deep_report"):
                 with st.container(border=True):
+                    st.caption(f"当前生成范围：{st.session_state.get('deep_report_scope', scope)}")
                     st.markdown(st.session_state["deep_report"])
                     render_confidence_badges(st.session_state["deep_report"])
-            elif internals:
+            elif matched_internals:
                 with st.container(border=True):
-                    st.caption(f"最新历史内参：{internals[0].get('time', '')} | {internals[0].get('topic', '')}")
-                    st.markdown(str(internals[0].get("summary")))
+                    st.caption(f"最新历史内参：{matched_internals[0].get('time', '')} | {matched_internals[0].get('topic', '')}")
+                    st.markdown(str(matched_internals[0].get("summary")))
             else:
-                st.warning("暂无深度内参，请点击上方按钮生成。")
+                st.info("当前范围暂无匹配的历史全球内参，请点击上方『🧠 生成/更新今日深度内参』获取最新全球信息。")
+                if internals:
+                    with st.expander("查看其他历史范围内参（旧归档）"):
+                        st.caption(f"{internals[0].get('time', '')} | {internals[0].get('topic', '')}")
+                        st.markdown(str(internals[0].get("summary")))
 
         with tab_fl:
             col_dom1, col_dom2 = st.columns(2)
