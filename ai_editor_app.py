@@ -80,7 +80,7 @@ session = requests.Session()
 retries = Retry(total=3, backoff_factor=1, status_forcelist=[500, 502, 503, 504])
 session.mount('https://', HTTPAdapter(max_retries=retries))
 
-# 国内快讯噪声过滤词
+# 噪声过滤词
 NOISE_WORDS = [
     "football", "nfl", "nba", "army navy game", "army-navy", "olympic",
     "soccer", "basketball", "baseball", "hockey", "tennis", "golf",
@@ -102,7 +102,6 @@ def is_domestic_info(item: dict) -> bool:
     if is_noise_title(title):
         return False
 
-    # 包含中文字符且不是纯英文体育噪声，视为国内/中文资讯
     if re.search(r'[\u4e00-\u9fff]', title) or re.search(r'[\u4e00-\u9fff]', summary):
         return True
 
@@ -128,7 +127,7 @@ if base_url and supabase_key:
 
 internals = [i for i in history_data if not str(i.get('topic', '')).startswith("[快讯]")]
 
-# ================= 2. 左侧边栏（含历史内参归档） =================
+# ================= 2. 左侧边栏 =================
 with st.sidebar:
     st.header("📱 微信预警系统")
     if st.button("🔔 测试推送到企业微信", use_container_width=True):
@@ -194,6 +193,44 @@ def analyze_text(text: str, focus: str = "提炼要点、判断影响") -> str:
         return resp.choices[0].message.content
     except Exception as e:
         return f"⚠️ AI 分析失败: {e}"
+
+# 【核心新增】针对单条原文的智能研判
+@st.cache_data(ttl=3600, show_spinner=False)
+def generate_smart_assessment(title: str, content: str = "", source: str = "") -> str:
+    if not title.strip():
+        return "⚠️ 缺少原文内容，无法研判。"
+    client = get_ai_client()
+    prompt = f"""你是一名资深开源情报（OSINT）与地缘战略研判专家。请严格基于以下搜索到的新闻原文进行智能研判，不要编造无关事实。
+
+【原文标题】
+{title}
+
+【原文内容/摘要】
+{content if content else title}
+
+【来源】
+{source if source else "未知信源"}
+
+请严格按以下结构输出中文智能研判：
+### 🧠 智能研判
+- **核心事实**：提炼原文确认的核心事件与关键主体。
+- **背景与意图研判**：分析事件背后的动因、各方意图或舆论导向。
+- **影响与趋势判断**：明确给出判断结论（不可模棱两可），并标注置信度（高/中/低）。
+- **后续关键观察点**：列出 2-3 个值得跟踪的具体信号。
+"""
+    try:
+        resp = client.chat.completions.create(
+            model=get_model_name(),
+            messages=[
+                {"role": "system", "content": "你是一名严谨、结论明确的情报研判专家。"},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.3,
+            timeout=45
+        )
+        return resp.choices[0].message.content
+    except Exception as e:
+        return f"⚠️ 智能研判失败: {e}"
 
 def generate_deep_daily_report(news_list):
     if not news_list:
@@ -308,7 +345,7 @@ def analyze_multi_source(topic: str, articles: list):
 def send_to_wecom(title_zh, title_en, url):
     if not wecom_webhook: return "未配置企业微信 Webhook"
     try:
-        content = f"### 🚨 国内快讯\n> **标题：** {title_zh}\n> **原文：** {title_en}\n\n[点击阅读原文]({url})"
+        content = f"### 🚨 情报快讯\n> **标题：** {title_zh}\n> **原文：** {title_en}\n\n[点击阅读原文]({url})"
         payload = {"msgtype": "markdown", "markdown": {"content": content}}
         res = session.post(wecom_webhook, json=payload, timeout=10)
         if res.status_code == 200 and res.json().get("errcode") == 0: return "success"
@@ -362,7 +399,6 @@ def translate_titles(titles_tuple):
     except: return list(titles_tuple)
 
 def fetch_domestic_news_now():
-    # 网页端一键抓取最新国内资讯
     keyword = "中国 (政策 OR 经济 OR 科技 OR 军事 OR 外交 OR 解放军 OR 国务院 OR 产业 OR 社会)"
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(keyword)}&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     try:
@@ -393,26 +429,35 @@ def fetch_domestic_news_now():
         print(f"抓取国内资讯失败: {e}")
         return []
 
+# 【核心修改】搜索结果：保留原文，并配智能研判
 def render_ai_news(data, show_similarity=False):
     if not data:
         st.warning("⚠️ 数据库中未检索到情报。")
         return
-    for item in data:
+    for idx, item in enumerate(data):
         with st.container(border=True):
-            title_en = item.get("title", "无标题")
-            title_zh = translate_titles((title_en,))[0]
+            raw_title = item.get("title", "无标题")
+            raw_content = item.get("content", "")
+            source = item.get("source", "未知")
+            pub_time = str(item.get("published_at", ""))[:16]
 
-            st.subheader(title_zh)
-            st.caption(f"原标：{title_en}")
+            # 展示原文标题
+            st.subheader(f"📰 {raw_title}")
 
             sim_text = f" | 🎯 匹配度: {item['similarity']*100:.1f}%" if show_similarity and "similarity" in item else ""
-            st.caption(f"🏢 {item.get('source', '未知')} | 🕒 {str(item.get('published_at', ''))[:16]}{sim_text}")
+            st.caption(f"🏢 来源：{source} | 🕒 时间：{pub_time}{sim_text}")
 
-            st.write(f"{item.get('content', '')[:250]}...")
+            # 展示原文内容
+            if raw_content and raw_content != raw_title:
+                st.markdown(f"**原文内容：** {raw_content[:400]}...")
+            else:
+                st.markdown(f"**原文摘要：** {raw_title}")
 
+            # 如果数据库已有预存摘要，也可展示
             if item.get("summary"):
-                st.info(f"🤖 **AI 洞察:** {item['summary']}")
+                st.info(f"🤖 **库内洞察:** {item['summary']}")
 
+            # 实体标签
             if item.get("entities"):
                 try:
                     ents = item["entities"] if isinstance(item["entities"], list) else json.loads(item["entities"])
@@ -421,16 +466,29 @@ def render_ai_news(data, show_similarity=False):
                         st.markdown(tags_html, unsafe_allow_html=True)
                 except: pass
 
-            c1, c2 = st.columns([1, 1])
+            # 操作按钮区
+            c1, c2, c3 = st.columns([1, 1, 1])
             with c1:
                 if item.get("url"):
                     st.link_button("🔗 阅读原文", item["url"], use_container_width=True)
+
+            assess_key = f"assess_{hash(raw_title + str(idx))}"
             with c2:
-                btn_key_cross = f"cross_{hash(item.get('title', ''))}"
-                if st.button("🕵️‍♂️ 多源交叉验证", key=btn_key_cross, use_container_width=True, type="primary"):
+                if st.button("🧠 智能研判（原文）", key=f"btn_assess_{hash(raw_title + str(idx))}", use_container_width=True, type="primary"):
+                    with st.spinner("正在基于原文进行智能研判..."):
+                        # 尝试抓取全文，如果被墙则用原文标题/摘要研判
+                        full_text = fetch_and_summarize(item.get("url", ""))
+                        analysis_input = raw_content
+                        if full_text and full_text != "PAYWALL_BLOCKED":
+                            analysis_input = full_text[:2500]
+                        st.session_state[assess_key] = generate_smart_assessment(raw_title, analysis_input, source)
+
+            with c3:
+                btn_key_cross = f"cross_{hash(raw_title + str(idx))}"
+                if st.button("🕵️‍♂️ 多源交叉验证", key=btn_key_cross, use_container_width=True):
                     with st.spinner("正在检索多源报道并比对..."):
                         try:
-                            clean_topic = re.sub(r'[^\w\s]', '', item.get("title", "").split(" - ")[0])
+                            clean_topic = re.sub(r'[^\w\s]', '', raw_title.split(" - ")[0])
                             res = session.get(f"https://news.google.com/rss/search?q={urllib.parse.quote(clean_topic)}&hl=zh-CN&gl=CN&ceid=CN:zh-Hans", timeout=15)
                             if res.status_code == 200:
                                 root = ET.fromstring(res.content)
@@ -441,18 +499,24 @@ def render_ai_news(data, show_similarity=False):
                         except Exception as e:
                             st.session_state[btn_key_cross] = f"❌ 异常: {e}"
 
+            # 展示智能研判结果
+            if assess_key in st.session_state:
+                with st.container(border=True):
+                    st.markdown(st.session_state[assess_key])
+
+            # 展示多源交叉验证结果
             if btn_key_cross in st.session_state:
                 with st.container(border=True):
                     st.markdown("### 📊 多源情报交叉验证报告")
                     st.markdown(st.session_state[btn_key_cross])
 
-# ================= 4. 主页面顶部 =================
+# ================= 4. 主页面 =================
 st.title("🌍 全球政军情报指挥中心")
-st.write("后台每日自动抓取、AI 研判并写入云端；支持读取展示、历史搜索与全球媒体实时检索。")
+st.write("后台每日自动抓取、AI 研判并写入云端；支持原文展示、智能研判、历史搜索与全球媒体实时检索。")
 
 tab1, tab2, tab3, tab4, tab5 = st.tabs(["📊 情报大屏", "🎯 重点追踪", "🌐 实时检索", "🛰️ AI 语义检索", "💬 AI 情报参谋"])
 
-# ---------- Tab 1：数据可视化大屏 + 最新深度内参 + 国内快讯 ----------
+# ---------- Tab 1：情报大屏 ----------
 with tab1:
     st.subheader("📈 情报态势感知大屏")
 
@@ -567,7 +631,6 @@ with tab1:
                 else:
                     st.warning("暂无深度内参，请点击上方按钮生成。")
 
-        # 【核心修改】国内快讯：聚焦国内各类信息，支持一键抓取最新国内资讯
         with tab_fl:
             col_dom1, col_dom2 = st.columns([1, 1])
             with col_dom1:
@@ -582,7 +645,6 @@ with tab1:
 
             st.caption("聚焦国内政策、经济、科技、军事、外交、社会动态，已自动过滤体育与娱乐噪声。")
 
-            # 1. 如果刚点击了立即抓取，展示抓取结果并允许保存/推送
             if "domestic_live_data" in st.session_state and st.session_state["domestic_live_data"]:
                 live_list = st.session_state["domestic_live_data"]
                 st.success(f"已实时获取 {len(live_list)} 条国内最新快讯：")
@@ -591,18 +653,16 @@ with tab1:
                         title = item.get("title", "")
                         st.subheader(f"⚡ {title}")
                         st.caption(f"🏢 {item.get('source', '国内综合资讯')} | 🕒 {str(item.get('published_at', ''))[:16]}")
-                        if item.get("summary"):
-                            st.markdown(f"**AI 洞察：** {item['summary']}")
 
+                        assess_key = f"dom_assess_{idx}"
                         c_a, c_b, c_c = st.columns([1, 1, 1])
                         with c_a:
                             if item.get("url"):
                                 st.link_button("🔗 阅读原文", item["url"], use_container_width=True)
                         with c_b:
-                            if st.button("🧠 AI 研判", key=f"live_ai_{idx}", use_container_width=True):
+                            if st.button("🧠 智能研判", key=f"live_ai_{idx}", use_container_width=True):
                                 with st.spinner("AI 正在研判..."):
-                                    item["summary"] = analyze_text(f"请分析这条国内资讯的核心要点与影响：\n{title}")
-                                    st.rerun()
+                                    st.session_state[assess_key] = generate_smart_assessment(title, title, item.get("source", ""))
                         with c_c:
                             if st.button("📱 推送到微信", key=f"live_push_{idx}", use_container_width=True):
                                 res_push = send_to_wecom(title, title, item.get("url", ""))
@@ -610,8 +670,10 @@ with tab1:
                                     st.success("✅ 已推送！")
                                 else:
                                     st.error("❌ 推送失败，请检查 WECOM_WEBHOOK。")
+
+                        if assess_key in st.session_state:
+                            st.markdown(st.session_state[assess_key])
             else:
-                # 2. 否则从数据库 all_data 中过滤国内资讯展示
                 domestic_news = [item for item in all_data if is_domestic_info(item)]
                 if domestic_news:
                     for item in domestic_news[:8]:
@@ -625,44 +687,84 @@ with tab1:
                             if item.get("url"):
                                 st.link_button("🔗 阅读原文", item["url"])
                 else:
-                    st.info("数据库里暂无国内快讯，请点击上方【🔄 立即抓取最新国内快讯】按钮，或在 GitHub Actions 触发一次定时抓取。")
+                    st.info("数据库里暂无国内快讯，请点击上方【🔄 立即抓取最新国内快讯】按钮。")
 
-# ---------- Tab 2：重点追踪 ----------
+# ---------- Tab 2：重点人物、国内议题与全球核心赛道追踪（原文 + 智能研判） ----------
 with tab2:
-    st.subheader("🎯 重点人物与议题追踪")
-    targets = {
-        "🇨🇳 国内政策与宏观": "中国 政策 OR 国务院 OR 经济 OR 宏观",
-        "🇨🇳 国防与军事": "中国 国防部 OR 解放军 OR 军事演练 OR 台海",
-        "🇨🇳 科技与半导体": "中国 科技 OR 芯片 OR 半导体 OR 人工智能 OR 算力",
-        "🇨🇳 产业与供应链": "中国 产业 OR 制造 OR 新能源 OR 供应链",
-        "🌍 全球地缘局势": "Iran OR Russia OR Ukraine OR NATO OR military",
-        "📈 全球经济与市场": "economy OR inflation OR interest rate"
-    }
-    for title, query in targets.items():
+    st.subheader("🎯 重点人物、国内议题与全球核心赛道追踪")
+    st.caption("结果保留搜索原文，点击【🧠 智能研判】即可基于原文生成判断分析。")
+
+    targets = [
+        ("🇺🇸 美国总统/白宫", '"US President" OR "President Trump" OR "Donald Trump" OR "White House"', False),
+        ("🇷🇺 普京/俄罗斯", '"Vladimir Putin" OR "President Putin" OR Kremlin', False),
+        ("🇺🇸 黄仁勋/Nvidia", '"Jensen Huang" OR "Nvidia CEO"', False),
+        ("🚀 马斯克/SpaceX", '"Elon Musk" OR Tesla OR SpaceX', False),
+        ("🇪🇺 欧盟动态", '(EU OR "European Union") AND (policy OR summit OR regulation)', False),
+        ("💻 AI算力/半导体", '"AI computing" OR "AI chips" OR semiconductor OR "artificial intelligence"', False),
+        ("📈 全球经济", 'economy OR inflation OR "interest rate" OR GDP OR recession', False),
+        ("🇨🇳 国内政策与宏观", '中国 政策 OR 国务院 OR 经济 OR 宏观', True),
+        ("🇨🇳 国防与军事", '中国 国防部 OR 解放军 OR 军事演练 OR 台海', True),
+        ("🇨🇳 科技与产业", '中国 科技 OR 芯片 OR 半导体 OR 人工智能 OR 算力 OR 产业', True),
+    ]
+
+    for title, query, is_cn in targets:
         with st.container(border=True):
             c_title, c_btn = st.columns([3, 1])
-            with c_title: st.subheader(title)
+            with c_title:
+                st.subheader(title)
             with c_btn:
                 if st.button("🔄 获取最新情报", key=f"btn_{title}", use_container_width=True):
                     with st.spinner("抓取中..."):
-                        url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
-                        res = session.get(url, timeout=15)
+                        if is_cn:
+                            url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+                        else:
+                            url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=en-US&gl=US&ceid=US:en"
+                        res = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
                         if res.status_code == 200:
                             root = ET.fromstring(res.content)
                             articles = [
-                                {"title": i.findtext("title"), "url": i.findtext("link"), "seendate": i.findtext("pubDate")}
+                                {
+                                    "title": i.findtext("title"),
+                                    "url": i.findtext("link"),
+                                    "seendate": i.findtext("pubDate")
+                                }
                                 for i in root.findall(".//item")[:10]
                                 if not is_noise_title(i.findtext("title") or "")
                             ]
                             st.session_state[f"track_{title}"] = articles
-            if f"track_{title}" in st.session_state:
-                for art in st.session_state[f"track_{title}"]:
-                    st.info(f"**{art['title']}**")
-                    st.link_button("阅读原文", art['url'])
+                        else:
+                            st.session_state[f"track_{title}"] = []
 
-# ---------- Tab 3：实时检索 ----------
+            if f"track_{title}" in st.session_state:
+                arts = st.session_state[f"track_{title}"]
+                if not arts:
+                    st.info("暂无相关最新情报。")
+                else:
+                    for idx, art in enumerate(arts):
+                        raw_title = art.get("title", "")
+                        with st.container(border=True):
+                            st.markdown(f"**📰 原文标题：** {raw_title}")
+                            st.caption(f"🕒 {art.get('seendate', '')}")
+
+                            c_a, c_b = st.columns([1, 1])
+                            with c_a:
+                                if art.get("url"):
+                                    st.link_button("🔗 阅读原文", art["url"], use_container_width=True)
+                            assess_key = f"track_assess_{title}_{idx}"
+                            with c_b:
+                                if st.button("🧠 智能研判", key=f"track_ai_{title}_{idx}", use_container_width=True, type="primary"):
+                                    with st.spinner("正在基于原文生成智能研判..."):
+                                        full_text = fetch_and_summarize(art.get("url", ""))
+                                        analysis_input = raw_title if (not full_text or full_text == "PAYWALL_BLOCKED") else full_text[:2500]
+                                        st.session_state[assess_key] = generate_smart_assessment(raw_title, analysis_input, title)
+
+                            if assess_key in st.session_state:
+                                with st.container(border=True):
+                                    st.markdown(st.session_state[assess_key])
+
+# ---------- Tab 3：实时检索（原文 + 智能研判） ----------
 with tab3:
-    st.subheader("🌐 国内/全球实时检索")
+    st.subheader("🌐 国内/全球实时检索（保留原文 + 智能研判）")
     gdelt_keyword = st.text_input("🔍 检索关键词", "中国 经济 OR 科技 OR 政策")
     if st.button("🚀 开始抓取", type="primary", use_container_width=True):
         with st.spinner("请求中..."):
@@ -675,12 +777,31 @@ with tab3:
                     for i in root.findall(".//item")[:15]
                     if not is_noise_title(i.findtext("title") or "")
                 ]
-    if "search_data" in st.session_state:
-        for art in st.session_state["search_data"]:
-            st.info(f"**{art['title']}**")
-            st.link_button("阅读原文", art['url'])
 
-# ---------- Tab 4：语义检索 ----------
+    if "search_data" in st.session_state:
+        for idx, art in enumerate(st.session_state["search_data"]):
+            raw_title = art.get("title", "")
+            with st.container(border=True):
+                st.markdown(f"**📰 原文标题：** {raw_title}")
+                st.caption(f"🕒 {art.get('seendate', '')}")
+
+                c_a, c_b = st.columns([1, 1])
+                with c_a:
+                    if art.get("url"):
+                        st.link_button("🔗 阅读原文", art["url"], use_container_width=True)
+                assess_key = f"search_assess_{idx}"
+                with c_b:
+                    if st.button("🧠 智能研判", key=f"search_ai_{idx}", use_container_width=True, type="primary"):
+                        with st.spinner("正在基于原文生成智能研判..."):
+                            full_text = fetch_and_summarize(art.get("url", ""))
+                            analysis_input = raw_title if (not full_text or full_text == "PAYWALL_BLOCKED") else full_text[:2500]
+                            st.session_state[assess_key] = generate_smart_assessment(raw_title, analysis_input, "实时检索")
+
+                if assess_key in st.session_state:
+                    with st.container(border=True):
+                        st.markdown(st.session_state[assess_key])
+
+# ---------- Tab 4：语义检索（原文 + 智能研判） ----------
 with tab4:
     st.subheader("🛰️ AI 语义深度搜索 (基于 pgvector)")
     search_mode = st.radio("搜索模式", ["全文关键词匹配", "AI 语义深度搜索"], horizontal=True)
