@@ -35,7 +35,7 @@ def main():
             continue
 
         is_cn = art.get("lang", "").startswith("zh")
-        summary, entities, topic_tag, region_tag = core.analyze_with_ai(title, is_cn)
+        summary, entities, topic_tag, region_tag, title_zh = core.analyze_with_ai(title, is_cn)
 
         content_for_news = title
         if fulltext_budget > 0 and art.get("url"):
@@ -49,6 +49,7 @@ def main():
 
         payload = {
             "title": title,
+            "title_zh": title_zh,
             "content": content_for_news,
             "embedding": embedding,
             "summary": summary,
@@ -66,7 +67,7 @@ def main():
             if r.status_code in [200, 201]:
                 inserted += 1
                 new_articles.append(art)
-                print(f"✅ 入库: [{topic_tag}/{region_tag}] {title[:30]}")
+                print(f"✅ 入库: [{topic_tag}/{region_tag}] {title_zh[:35]}")
             else:
                 print(f"❌ 入库失败({r.status_code}): {r.text[:160]}")
         except Exception as e:
@@ -100,8 +101,8 @@ def main():
     else:
         print("⚠️ 三份内参均未成功生成，跳过微信推送")
 
-    due_rows, pending_cnt = core.get_due_ledger_summary()
-    print(f"🔔 判断台账：待验证 {pending_cnt} 条，其中已到期 {len(due_rows)} 条")
+    due_rows, pending_cnt = core.get_due_ledger_summary(notified_only=True)
+    print(f"🔔 判断台账：待验证 {pending_cnt} 条，本次未提醒到期 {len(due_rows)} 条")
     if due_rows:
         lines = [f"### 🔔 判断台账到期回测提醒 ({datetime.now().strftime('%Y-%m-%d')})", ""]
         for idx, row in enumerate(due_rows[:5], 1):
@@ -110,9 +111,12 @@ def main():
             win = row.get("time_window", "")
             lines.append(f"{idx}. **{title}**（置信度：{conf or '未知'} | 窗口：{win or '未知'}）")
         lines.append("")
-        lines.append(f"共 {len(due_rows)} 条判断已到期，请登录判断台账更新验证状态。")
+        lines.append(f"共 {len(due_rows)} 条判断已到期，请登录判断台账更新验证状态或延后提醒。")
         lines.append(f"[打开判断台账]({core.SITE_URL})")
         core.send_to_wecom("\n".join(lines))
+        for row in due_rows:
+            if row.get("id"):
+                core.mark_ledger_notified(row["id"])
 
 if __name__ == "__main__":
     try:
