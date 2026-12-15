@@ -255,7 +255,7 @@ def get_gh_status():
         pass
     return None
 
-# ================= 4. AI 与正文缓存函数 =================
+# ================= 4. AI / 正文缓存 / 抓取函数 =================
 def get_ai_client():
     ds_key = os.environ.get("DEEPSEEK_API_KEY")
     if ds_key:
@@ -301,7 +301,6 @@ def fetch_fulltext_raw(url: str):
     return "", "paywall"
 
 def fetch_article_content_with_cache(url: str, title: str = ""):
-    """正文抓取缓存：先查 article_cache，没有再抓取并写回缓存。"""
     if not url:
         return "", "no_url"
     if not base_url:
@@ -337,6 +336,183 @@ def fetch_article_content_with_cache(url: str, title: str = ""):
     except Exception:
         pass
     return content, status
+
+def fetch_google_rss(query, is_cn=True, max_records=10, source_name=None):
+    try:
+        if is_cn:
+            url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+        else:
+            url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=en-US&gl=US&ceid=US:en"
+        r = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
+        if r.status_code != 200:
+            return []
+        root = ET.fromstring(r.content)
+        articles = []
+        for item in root.findall(".//item")[:max_records]:
+            title = (item.findtext("title") or "").replace("\n", " ").strip()
+            if not title or is_noise_title(title):
+                continue
+            pub_raw = item.findtext("pubDate") or ""
+            try:
+                pub_dt = datetime.strptime(pub_raw, "%a, %d %b %Y %H:%M:%S %Z")
+                pub_fmt = pub_dt.strftime("%Y-%m-%d %H:%M")
+            except Exception:
+                pub_fmt = pub_raw or datetime.now().strftime("%Y-%m-%d %H:%M")
+            articles.append({
+                "title": title, "content": title, "summary": "",
+                "source": source_name or ("国内综合资讯" if is_cn else "Google News"),
+                "url": item.findtext("link") or "",
+                "published_at": pub_fmt, "seendate": pub_fmt, "entities": []
+            })
+        return articles
+    except Exception:
+        return []
+
+def fetch_domestic_news_now():
+    keyword = "中国 (政策 OR 经济 OR 科技 OR 军事 OR 外交 OR 解放军 OR 国务院 OR 产业 OR 社会)"
+    return fetch_google_rss(keyword, is_cn=True, max_records=12, source_name="国内综合资讯")
+
+def fetch_japan_comprehensive():
+    q_cn = '日本 (首相 OR 自民党 OR 内阁 OR 防卫省 OR 自卫队 OR 军事 OR 外交 OR 经济 OR 央行 OR 安保 OR 中日 OR 日美 OR 政策 OR 科技 OR 社会) when:3d'
+    q_en = '(Japan OR Tokyo OR "Japanese government" OR "Self-Defense Forces" OR "Bank of Japan") (policy OR defense OR military OR economy OR diplomacy OR China OR US OR trade OR society) when:3d'
+    res_cn = fetch_google_rss(q_cn, is_cn=True, max_records=16, source_name="日本动态-中文")
+    res_en = fetch_google_rss(q_en, is_cn=False, max_records=12, source_name="日本动态-英文")
+    merged = []
+    seen = set()
+    for a in res_cn + res_en:
+        key = str(a.get("url") or a.get("title")).strip()
+        if key and key not in seen:
+            seen.add(key)
+            merged.append(a)
+    merged.sort(key=lambda x: item_time(x).timestamp() if item_time(x) else 0, reverse=True)
+    return merged
+
+def is_domestic_only_item(it):
+    if it.get("region_tag") == "中国":
+        return True
+    title = str(it.get("title", ""))
+    src = str(it.get("source", ""))
+    text = f"{title} {src}".lower()
+    foreign_markers = [
+        "美国", "白宫", "特朗普", "拜登", "俄罗斯", "普京", "乌克兰", "北约", "欧盟", "欧洲",
+        "中东", "伊朗", "以色列", "加沙", "红海", "叙利亚", "沙特", "土耳其",
+        "日本", "东京", "韩国", "朝鲜", "印度", "台海", "台湾", "南海", "菲律宾", "东盟", "印太",
+        "全球", "国际", "世界", "联合国", "制裁", "峰会", "大选", "五角大楼",
+        "united states", "u.s.", "usa", "trump", "white house", "biden",
+        "russia", "putin", "ukraine", "nato", "eu", "europe",
+        "middle east", "iran", "israel", "gaza", "red sea",
+        "japan", "tokyo", "korea", "india", "taiwan", "south china sea", "indo-pacific",
+        "global", "world", "united nations", "sanction", "tariff", "oil", "opec",
+        "semiconductor", "ai chips", "nvidia", "pentagon", "defense", "military"
+    ]
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", title))
+    has_foreign = any(m in text for m in foreign_markers)
+    return has_cjk and not has_foreign
+
+def build_daily_news_pool(scope="🌍 全球+国内综合"):
+    pool = list(all_data or [])
+    if scope in ["🌍 全球+国内综合", "🌍 全球军政与地缘战略"]:
+        extra = fetch_google_rss(
+            '(geopolitics OR military OR defense OR NATO OR Russia OR Ukraine OR "Middle East" OR Japan) when:2d',
+            is_cn=False, max_records=10, source_name="Google News Global"
+        )
+        seen = {str(x.get("url") or x.get("title")) for x in pool}
+        for e in extra:
+            k = str(e.get("url") or e.get("title"))
+            if k not in seen:
+                pool.append(e)
+                seen.add(k)
+    global_items = [x for x in pool if not is_domestic_only_item(x)]
+    domestic_items = [x for x in pool if is_domestic_only_item(x)]
+    global_items.sort(key=lambda x: item_time(x).timestamp() if item_time(x) else 0, reverse=True)
+    domestic_items.sort(key=lambda x: item_time(x).timestamp() if item_time(x) else 0, reverse=True)
+    if scope == "🌍 全球军政与地缘战略":
+        return global_items[:35] if global_items else pool[:35]
+    elif scope == "🇨🇳 国内政经与战略动态":
+        return domestic_items[:35] if domestic_items else pool[:35]
+    else:
+        return (global_items[:24] + domestic_items[:14])[:38] or pool[:35]
+
+def generate_deep_daily_report(news_list, scope="🌍 全球+国内综合"):
+    if not news_list:
+        return "⚠️ 没有可用于生成内参的情报数据。"
+    if scope == "🌍 全球军政与地缘战略":
+        report_title = "《全球军政与地缘战略动态深度内参》"
+        focus_req = "重点聚焦全球地缘博弈、大国关系、军事国防、局部冲突、制裁与能源航道安全。"
+    elif scope == "🇨🇳 国内政经与战略动态":
+        report_title = "《国内政经与战略动态深度内参》"
+        focus_req = "重点聚焦中国国内政策、宏观经济、产业科技、国防外交与社情动态。"
+    else:
+        report_title = "《全球政军与国内政经深度内参》"
+        focus_req = "必须同时覆盖全球主要地区（美国/欧洲/俄乌/中东/印太/日本/台海/南海）与中国国内政经动向。"
+
+    lines = []
+    for idx, item in enumerate(news_list[:38], 1):
+        title = item.get("title", "无标题")
+        summary = item.get("summary", "")
+        source = item.get("source", "未知来源")
+        pub = str(item.get("published_at") or item.get("seendate") or "")[:16]
+        lvl = get_source_level(title, source)["label"]
+        region_tag = "国内" if is_domestic_only_item(item) else "全球/国际"
+        lines.append(f"{idx}. [{pub}] [{region_tag}] 来源:{source}（{lvl}）| 标题:{title} | 摘要:{summary or '无'}")
+    context = "\n".join(lines)
+    today_str = datetime.now().strftime("%Y年%m月%d日")
+
+    prompt = f"""你是一名顶级开源情报首席分析师。请严格基于以下 {len(lines)} 条情报数据，撰写{report_title}（{today_str}）。
+
+【范围要求】{focus_req}
+
+【情报数据】
+{context}
+
+【输出要求】
+引用具体事实与来源，判断必须明确并标注置信度（高/中/低），按以下五部分输出：
+1. 核心研判与明确判断
+2. 重点情报详细梳理（按全球地缘/军事国防/科技供应链/全球经济/国内政经板块）
+3. 多源对比与舆论倾向
+4. 趋势推演与风险预警（短期1-7天、中期1-3月、A/B/C情景）
+5. 下一步关键观察指标
+"""
+    try:
+        client = get_ai_client()
+        resp = client.chat.completions.create(
+            model=get_model_name(),
+            messages=[
+                {"role": "system", "content": "你是资深全球政军与地缘情报研判主管。"},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.3, timeout=50
+        )
+        return resp.choices[0].message.content
+    except Exception as e:
+        return f"⚠️ 深度内参生成失败: {e}"
+
+def save_deep_report_to_history(report_text, scope="🌍 全球+国内综合"):
+    if not base_url or not supabase_key:
+        return "error: 未配置 Supabase"
+    payload = {
+        "topic": f"[每日内参][{scope}] 全球军政与国内政经深度内参 {datetime.now().strftime('%Y-%m-%d')}",
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "summary": report_text
+    }
+    try:
+        r = session.post(f"{base_url}/history", headers=HEADERS, json=payload, timeout=15)
+        return "success" if r.status_code in [200, 201] else f"error: {r.text}"
+    except Exception as e:
+        return f"error: {e}"
+
+def send_to_wecom(title_zh, title_en, url):
+    if not wecom_webhook:
+        return "未配置企业微信 Webhook"
+    try:
+        content = f"### 🚨 情报推送\n> **标题：** {title_zh}\n> **原文：** {str(title_en)[:150]}\n\n[点击阅读原文]({url})"
+        payload = {"msgtype": "markdown", "markdown": {"content": content[:1800]}}
+        r = session.post(wecom_webhook, json=payload, timeout=10)
+        if r.status_code == 200 and r.json().get("errcode") == 0:
+            return "success"
+        return "fail"
+    except Exception:
+        return "fail"
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def translate_titles(titles_tuple):
@@ -493,6 +669,71 @@ def update_ledger_status(ledger_id, new_status):
         return r.status_code in [200, 204]
     except Exception:
         return False
+
+def hybrid_search(query):
+    if not base_url:
+        return [], "未配置 Supabase"
+    kw = clean_query_for_supabase(query)
+    kw_results, sem_results = [], []
+    model = get_embedding_model()
+
+    if kw:
+        try:
+            r = session.get(
+                f"{base_url}/news?select=*&or=(title.ilike.*{kw}*,content.ilike.*{kw}*,summary.ilike.*{kw}*)&limit=30",
+                headers=HEADERS, timeout=12
+            )
+            if r.status_code == 200:
+                kw_results = r.json()
+        except Exception:
+            kw_results = []
+
+    if model:
+        try:
+            embedding = list(model.embed([query]))[0].tolist()
+            r = session.post(
+                f"{base_url}/rpc/match_news", headers=HEADERS,
+                json={"query_embedding": embedding, "match_threshold": 0.12, "match_count": 25},
+                timeout=12
+            )
+            if r.status_code == 200:
+                sem_results = r.json()
+        except Exception:
+            sem_results = []
+
+    merged = {}
+    for it in kw_results:
+        key = str(it.get("id") or it.get("title"))
+        it["hit_type"] = "关键词命中"
+        it["score"] = 0.75
+        merged[key] = it
+
+    for it in sem_results:
+        key = str(it.get("id") or it.get("title"))
+        sim = float(it.get("similarity", 0) or 0)
+        if key in merged:
+            merged[key]["similarity"] = sim
+            merged[key]["hit_type"] = "关键词+语义命中"
+            merged[key]["score"] = max(float(merged[key].get("score", 0) or 0), sim + 0.25)
+        else:
+            it["hit_type"] = "语义命中"
+            it["score"] = sim
+            merged[key] = it
+
+    results = list(merged.values())
+    fallback = ""
+    if not results:
+        try:
+            r3 = session.get(f"{base_url}/news?select=*&order=published_at.desc&limit=10", headers=HEADERS, timeout=10)
+            if r3.status_code == 200:
+                results = r3.json()
+                for it in results:
+                    it["hit_type"] = "最新兜底"
+                    it["score"] = 0.1
+                fallback = "未精确命中，以下展示库中最新 10 条原文供参考。"
+        except Exception:
+            pass
+    return results, fallback
 
 # ================= 5. 过滤、聚类、地图、图谱 =================
 def item_time(item):
@@ -660,7 +901,7 @@ def build_entity_graph(items):
     )
     return fig
 
-# ================= 6. 简报导出（Markdown + Word） =================
+# ================= 6. 简报导出 =================
 def make_brief_markdown(title, items, report_text=""):
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
     lines = [
@@ -865,10 +1106,7 @@ def render_news_item(item, prefix="item", show_similarity=False, allow_push=True
             if st.button("📄 抓取正文", key=f"btn_full_{k}", use_container_width=True):
                 with st.spinner("正在抓取/读取缓存正文..."):
                     txt, st_code = fetch_article_content_with_cache(url, raw_title)
-                    if txt:
-                        st.session_state[fulltext_key] = (txt, st_code)
-                    else:
-                        st.session_state[fulltext_key] = ("", st_code)
+                    st.session_state[fulltext_key] = (txt, st_code)
 
         assess_key = f"assess_{k}"
         with c3:
@@ -1160,7 +1398,8 @@ if nav == "📊 情报大屏":
             if st.button("🧠 生成/更新今日深度内参", type="primary", use_container_width=True):
                 if consume_llm():
                     with st.spinner("AI 正在撰写深度内参..."):
-                        st.session_state["deep_report"] = generate_deep_daily_report(filtered_all, scope)
+                        pool = build_daily_news_pool(scope)
+                        st.session_state["deep_report"] = generate_deep_daily_report(pool, scope)
                         st.session_state["deep_report_scope"] = scope
         with c_btn2:
             if st.session_state.get("deep_report"):
@@ -1532,8 +1771,7 @@ elif nav == "📒 判断台账与回测":
                 if created:
                     due_dt = created + pd.Timedelta(days=days)
                     due_ts = due_dt.timestamp()
-                    now_ts = now.timestamp()
-                    if now_ts >= due_ts:
+                    if now.timestamp() >= due_ts:
                         due_alerts.append(row)
                     row["_due_ts"] = due_ts
                 else:
