@@ -10,3 +10,4 @@ pydeck
 altair
 fastembed
 plotly
+python-docx
