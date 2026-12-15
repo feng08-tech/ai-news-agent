@@ -5,7 +5,8 @@ import time
 import requests
 import urllib.parse
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timedelta
+import trafilatura
 from openai import OpenAI
 from fastembed import TextEmbedding
 
@@ -31,7 +32,6 @@ HEADERS = {
 
 session = requests.Session()
 
-# 噪声过滤：避免体育/娱乐混入情报
 NOISE_WORDS = [
     "football", "nfl", "nba", "mlb", "nhl", "army navy game", "army-navy",
     "army navy", "army beats navy", "navy beats army", "ncaa", "espn",
@@ -61,6 +61,23 @@ def get_ai_client():
         return None
     return OpenAI(api_key=DEEPSEEK_API_KEY, base_url="https://api.deepseek.com")
 
+def send_wecom(markdown_content: str):
+    if not WECOM_WEBHOOK:
+        print("⚠️ 未配置 WECOM_WEBHOOK，跳过微信推送")
+        return False
+    try:
+        content = str(markdown_content)[:1500]
+        payload = {"msgtype": "markdown", "markdown": {"content": content}}
+        r = session.post(WECOM_WEBHOOK, json=payload, timeout=10)
+        if r.status_code == 200 and r.json().get("errcode") == 0:
+            print("✅ 微信推送成功")
+            return True
+        print(f"❌ 微信推送失败: {r.text}")
+        return False
+    except Exception as e:
+        print(f"❌ 微信推送异常: {e}")
+        return False
+
 def fetch_rss(query: str, is_cn: bool = False, max_records: int = 8, source_name: str = ""):
     try:
         if is_cn:
@@ -74,8 +91,7 @@ def fetch_rss(query: str, is_cn: bool = False, max_records: int = 8, source_name
         root = ET.fromstring(r.content)
         articles = []
         for item in root.findall(".//item")[:max_records]:
-            title = item.findtext("title") or ""
-            title = title.replace("\n", " ").strip()
+            title = (item.findtext("title") or "").replace("\n", " ").strip()
             if not title or is_noise(title):
                 continue
             pub_raw = item.findtext("pubDate") or ""
@@ -101,17 +117,12 @@ def fetch_rss(query: str, is_cn: bool = False, max_records: int = 8, source_name
         return []
 
 def collect_articles():
-    # 多源配置：全球 / 日本 / 国内 / 官方智库
     queries = [
-        # 全球军政与地缘
         ('(geopolitics OR military OR defense OR NATO OR Russia OR Ukraine OR Iran OR Israel OR Taiwan OR "South China Sea") when:1d', False, "Google News Global"),
         ('(global economy OR inflation OR tariffs OR semiconductor OR "AI chips" OR energy OR oil OR OPEC) when:1d', False, "Google News Global"),
-        # 日本全动态
         ('日本 (首相 OR 自民党 OR 内阁 OR 防卫省 OR 自卫队 OR 日美 OR 中日 OR 央行 OR 经济 OR 外交) when:2d', True, "日本动态-中文"),
         ('(Japan OR Tokyo OR "Japanese government" OR "Self-Defense Forces" OR "Bank of Japan") (policy OR defense OR military OR economy OR diplomacy OR China OR US) when:2d', False, "日本动态-英文"),
-        # 国内
         ('中国 (政策 OR 经济 OR 科技 OR 军事 OR 外交 OR 解放军 OR 国务院 OR 产业 OR 社会) when:1d', True, "国内综合资讯"),
-        # 官方/智库
         ('site:defense.gov OR site:whitehouse.gov OR site:usni.org OR site:defensenews.com when:2d', False, "官方/智库"),
     ]
 
@@ -123,6 +134,7 @@ def collect_articles():
             if key and key not in merged:
                 merged[key] = a
         time.sleep(1)
+
     all_articles = list(merged.values())
     all_articles.sort(key=lambda x: x.get("published_at", ""), reverse=True)
     return all_articles[:40]
@@ -187,22 +199,75 @@ def analyze_with_ai(title: str, is_cn: bool):
         print(f"⚠️ AI 摘要失败: {e}")
         return title[:80], [], topic_guess, region_guess
 
-def send_wecom(markdown_content: str):
-    if not WECOM_WEBHOOK:
-        print("⚠️ 未配置 WECOM_WEBHOOK，跳过微信推送")
-        return False
+def fetch_fulltext_raw(url: str):
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"
+    }
+    real_url = url
     try:
-        content = str(markdown_content)[:1200]
-        payload = {"msgtype": "markdown", "markdown": {"content": content}}
-        r = session.post(WECOM_WEBHOOK, json=payload, timeout=10)
-        if r.status_code == 200 and r.json().get("errcode") == 0:
-            print("✅ 微信推送成功")
-            return True
-        print(f"❌ 微信推送失败: {r.text}")
-        return False
+        if "news.google.com" in url:
+            r = session.get(url, headers=headers, timeout=10)
+            m = re.search(r'data-n-au="([^"]+)"', r.text)
+            if m:
+                real_url = m.group(1)
+    except Exception:
+        pass
+
+    try:
+        r = session.get(real_url, headers=headers, timeout=12)
+        if r.status_code == 200:
+            text = trafilatura.extract(r.text)
+            if text and len(text) > 150:
+                return text[:6000], "ok"
+    except Exception:
+        pass
+
+    try:
+        jina = f"https://r.jina.ai/{real_url}"
+        r2 = session.get(jina, timeout=18)
+        if r2.status_code == 200 and len(r2.text) > 150:
+            return r2.text[:6000], "ok"
+    except Exception:
+        pass
+
+    return "", "paywall"
+
+def cache_article_content(url: str, title: str):
+    if not url or not base_url:
+        return "", "skip"
+
+    try:
+        r = session.get(
+            f"{base_url}/article_cache?url=eq.{urllib.parse.quote(url)}",
+            headers=HEADERS, timeout=8
+        )
+        if r.status_code == 200 and r.json():
+            row = r.json()[0]
+            if row.get("status") == "ok" and row.get("content"):
+                return row["content"], "cache"
+            if row.get("status") == "paywall":
+                return "", "paywall"
+    except Exception:
+        pass
+
+    content, status = fetch_fulltext_raw(url)
+    payload = {
+        "url": url,
+        "title": str(title)[:300],
+        "content": content,
+        "status": status,
+        "fetched_at": datetime.now().isoformat(),
+        "error": ""
+    }
+    try:
+        h = HEADERS.copy()
+        h["Prefer"] = "resolution=merge-duplicates"
+        session.post(f"{base_url}/article_cache", headers=h, json=payload, timeout=10)
     except Exception as e:
-        print(f"❌ 微信推送异常: {e}")
-        return False
+        print(f"⚠️ 写入 article_cache 失败: {e}")
+    return content, status
 
 def fetch_recent_news(limit=30):
     try:
@@ -213,11 +278,66 @@ def fetch_recent_news(limit=30):
         pass
     return []
 
+def fetch_due_ledger():
+    if not base_url:
+        return []
+    try:
+        r = session.get(
+            f"{base_url}/assessment_ledger?select=*&status=eq.待验证&order=created_at.asc&limit=100",
+            headers=HEADERS, timeout=10
+        )
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return []
+
+def parse_dt(val):
+    if not val:
+        return None
+    try:
+        s = str(val).replace("Z", "+00:00")
+        return datetime.fromisoformat(s[:19])
+    except Exception:
+        return None
+
+def check_due_assessments():
+    rows = fetch_due_ledger()
+    if not rows:
+        return []
+    now = datetime.now()
+    due = []
+    for row in rows:
+        created = parse_dt(row.get("created_at"))
+        if not created:
+            continue
+        tw = str(row.get("time_window", ""))
+        days = 7
+        if "1-3" in tw or "1-3月" in tw:
+            days = 90
+        elif "长期" in tw:
+            days = 365
+        if now >= created + timedelta(days=days):
+            due.append(row)
+    if due:
+        lines = [f"### 🔔 判断台账到期回测提醒 ({now.strftime('%Y-%m-%d')})", ""]
+        for idx, row in enumerate(due[:5], 1):
+            title = str(row.get("title", ""))[:80]
+            conf = row.get("confidence", "")
+            win = row.get("time_window", "")
+            lines.append(f"{idx}. **{title}**（置信度：{conf or '未知'} | 窗口：{win or '未知'}）")
+        lines.append("")
+        lines.append(f"共 {len(due)} 条待验证判断已到期，请登录情报中心更新验证状态。")
+        lines.append(f"[打开判断台账]({SITE_URL})")
+        send_wecom("\n".join(lines))
+    return due
+
 def generate_daily_brief(news_list):
     if not news_list:
         return ""
     if not DEEPSEEK_API_KEY:
         return "未配置 DEEPSEEK_API_KEY，跳过深度内参生成。"
+
     lines = []
     for idx, it in enumerate(news_list[:30], 1):
         title = it.get("title", "无标题")
@@ -229,6 +349,7 @@ def generate_daily_brief(news_list):
         lines.append(f"{idx}. [{pub}] [{region}/{topic}] 来源:{source} | 标题:{title} | 摘要:{summary}")
     context = "\n".join(lines)
     today_str = datetime.now().strftime("%Y年%m月%d日")
+
     prompt = f"""你是一名顶级开源情报首席分析师。请严格基于以下 {len(lines)} 条情报，撰写《全球政军与国内政经深度内参》（{today_str}）。
 
 【情报数据】
@@ -248,7 +369,10 @@ def generate_daily_brief(news_list):
         client = get_ai_client()
         resp = client.chat.completions.create(
             model="deepseek-chat",
-            messages=[{"role": "system", "content": "你是资深情报研判主管。"}, {"role": "user", "content": prompt}],
+            messages=[
+                {"role": "system", "content": "你是资深情报研判主管。"},
+                {"role": "user", "content": prompt}
+            ],
             temperature=0.3,
             timeout=60
         )
@@ -285,13 +409,13 @@ def main():
 
     inserted = 0
     new_articles = []
+    fulltext_budget = 6
 
     for art in articles:
         title = art.get("title", "")
         if not title:
             continue
 
-        # 查重
         try:
             check_url = f"{base_url}/news?title=eq.{urllib.parse.quote(title)}"
             r = session.get(check_url, headers=HEADERS, timeout=10)
@@ -300,20 +424,28 @@ def main():
         except Exception:
             pass
 
-        # 向量
         try:
             embedding = list(model.embed([title]))[0].tolist()
         except Exception as e:
             print(f"⚠️ 向量失败: {e}")
             continue
 
-        # AI 摘要 + 标签
         is_cn = art.get("lang", "").startswith("zh")
         summary, entities, topic_tag, region_tag = analyze_with_ai(title, is_cn)
 
+        content_for_news = title
+        if fulltext_budget > 0 and art.get("url"):
+            try:
+                txt, st_code = cache_article_content(art.get("url"), title)
+                if txt:
+                    content_for_news = txt[:2000]
+                fulltext_budget -= 1
+            except Exception as e:
+                print(f"⚠️ 正文缓存失败: {e}")
+
         payload = {
             "title": title,
-            "content": title,
+            "content": content_for_news,
             "embedding": embedding,
             "summary": summary,
             "entities": entities,
@@ -340,7 +472,6 @@ def main():
 
     print(f"🎉 新入库 {inserted} 条")
 
-    # 生成内参：本次新抓 + 最近库内
     recent = fetch_recent_news(30)
     pool = recent if recent else new_articles
     report = generate_daily_brief(pool)
@@ -348,13 +479,16 @@ def main():
     if report and not report.startswith("未配置"):
         topic = f"[每日内参][全球+国内综合] 全球政军与国内政经深度内参 {datetime.now().strftime('%Y-%m-%d')}"
         save_history(topic, report)
-
         short = report[:1000] + "\n\n...(完整版请登录指挥中心查看)" if len(report) > 1000 else report
         send_wecom(
             f"### 📅 每日深度内参 ({datetime.now().strftime('%Y-%m-%d')})\n\n{short}\n\n[打开情报中心]({SITE_URL})"
         )
     else:
         print("⚠️ 本次未生成有效内参，跳过保存与推送")
+
+    print("🔔 检查判断台账到期回测提醒...")
+    due = check_due_assessments()
+    print(f"到期待验证判断数：{len(due)}")
 
 if __name__ == "__main__":
     try:
