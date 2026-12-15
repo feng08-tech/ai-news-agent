@@ -1,18 +1,10 @@
-import os
-import re
-import io
-import json
-import math
-import time
-import hashlib
-import urllib.parse
+import os, re, io, json, math, time, hashlib, urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from collections import Counter
 import requests
 import pandas as pd
 import trafilatura
-import plotly.express as px
 import plotly.graph_objects as go
 from openai import OpenAI
 from fastembed import TextEmbedding
@@ -48,12 +40,11 @@ def stable_key(text):
     return hashlib.md5(str(text).encode("utf-8")).hexdigest()[:12]
 
 NOISE_WORDS = [
-    "football", "nfl", "nba", "mlb", "nhl", "army navy game", "army-navy",
-    "army navy", "army beats navy", "navy beats army", "ncaa", "espn",
-    "cbs sports", "olympic", "soccer", "basketball", "baseball", "hockey",
-    "tennis", "golf", "橄榄球", "足球", "篮球", "网球", "高尔夫", "棒球",
-    "冰球", "排球", "乒乓", "羽毛", "奥运", "金牌", "夺冠", "季后赛",
-    "总决赛", "娱乐", "明星", "综艺"
+    "football","nfl","nba","mlb","nhl","army navy game","army-navy","army navy",
+    "army beats navy","navy beats army","ncaa","espn","cbs sports","olympic",
+    "soccer","basketball","baseball","hockey","tennis","golf",
+    "橄榄球","足球","篮球","网球","高尔夫","棒球","冰球","排球","乒乓","羽毛",
+    "奥运","金牌","夺冠","季后赛","总决赛","娱乐","明星","综艺"
 ]
 
 def is_noise_title(title):
@@ -85,9 +76,9 @@ def parse_time(val):
     except Exception:
         return None
 
-OFFICIAL_KEYS = ["gov", "mil", "mod", "whitehouse", "un.org", "nato", "defense.gov", "mfa", "新华社", "新华网", "人民网", "央视", "国防部", "外交部", "国务院", "中国政府网"]
-WIRE_KEYS = ["reuters", "apnews", "afp", "bloomberg", "xinhua", "路透", "美联社", "法新社", "彭博"]
-MAINSTREAM_KEYS = ["nytimes", "wsj", "bbc", "cnn", "theguardian", "economist", "ft.com", "usni", "defensenews", "cnbc", "aljazeera", "环球", "观察者", "财新", "澎湃", "上观", "第一财经", "纽约时报", "华尔街日报", "经济学人", "金融时报"]
+OFFICIAL_KEYS = ["gov","mil","mod","whitehouse","un.org","nato","defense.gov","mfa","新华社","新华网","人民网","央视","国防部","外交部","国务院","中国政府网"]
+WIRE_KEYS = ["reuters","apnews","afp","bloomberg","xinhua","路透","美联社","法新社","彭博"]
+MAINSTREAM_KEYS = ["nytimes","wsj","bbc","cnn","theguardian","economist","ft.com","usni","defensenews","cnbc","aljazeera","环球","观察者","财新","澎湃","上观","第一财经","纽约时报","华尔街日报","经济学人","金融时报"]
 
 SOURCE_ZH_MAP = {
     "Google News": "谷歌新闻",
@@ -288,8 +279,7 @@ def fetch_google_rss(query, is_cn=True, max_records=10, source_name=None):
         return []
 
 def fetch_domestic_news_now():
-    keyword = "中国 (政策 OR 经济 OR 科技 OR 军事 OR 外交 OR 解放军 OR 国务院 OR 产业 OR 社会)"
-    return fetch_google_rss(keyword, is_cn=True, max_records=12, source_name="国内综合资讯")
+    return fetch_google_rss("中国 (政策 OR 经济 OR 科技 OR 军事 OR 外交 OR 解放军 OR 国务院 OR 产业 OR 社会)", is_cn=True, max_records=12, source_name="国内综合资讯")
 
 JAPAN_SECTIONS = {
     "🏛️ 首相与内阁": ("日本 (首相 OR 内阁 OR 自民党 OR 官房长官 OR 内阁支持率) when:3d",
@@ -333,66 +323,58 @@ def fetch_japan_comprehensive():
     all_items.sort(key=lambda x: item_time(x).timestamp() if item_time(x) else 0, reverse=True)
     return all_items
 
-def is_domestic_only_item(it):
-    if it.get("region_tag") == "中国":
-        return True
-    title = str(it.get("title", ""))
-    src = str(it.get("source", ""))
-    text = f"{title} {src}".lower()
-    foreign_markers = [
-        "美国", "白宫", "特朗普", "拜登", "俄罗斯", "普京", "乌克兰", "北约", "欧盟", "欧洲",
-        "中东", "伊朗", "以色列", "加沙", "红海", "叙利亚", "沙特", "土耳其",
-        "日本", "东京", "韩国", "朝鲜", "印度", "台海", "台湾", "南海", "菲律宾", "东盟", "印太",
-        "全球", "国际", "世界", "联合国", "制裁", "峰会", "大选", "五角大楼",
-        "united states", "u.s.", "usa", "trump", "white house", "biden",
-        "russia", "putin", "ukraine", "nato", "eu", "europe",
-        "middle east", "iran", "israel", "gaza", "red sea",
-        "japan", "tokyo", "korea", "india", "taiwan", "south china sea", "indo-pacific",
-        "global", "world", "united nations", "sanction", "tariff", "oil", "opec",
-        "semiconductor", "ai chips", "nvidia", "pentagon", "defense", "military"
-    ]
-    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", title))
-    has_foreign = any(m in text for m in foreign_markers)
-    return has_cjk and not has_foreign
-
 def item_time(item):
     return parse_time(item.get("published_at") or item.get("seendate") or item.get("time"))
 
 def infer_tags(title, is_cn=True):
     text = str(title).lower()
-    topic, region = "其他", "全球"
-    if any(k in text for k in ["日本", "japan", "tokyo", "首相", "自民党", "防卫省", "自卫队", "央行", "日美", "中日"]):
-        topic, region = "日本动态", "日本"
-    elif any(k in text for k in ["美国", "白宫", "特朗普", "us ", "u.s.", "trump", "white house", "pentagon", "nato", "欧盟", "eu "]):
-        topic, region = "大国与欧美", "欧美"
-    elif any(k in text for k in ["中国", "国内", "国务院", "解放军", "台海", "台湾", "南海", "北京", "上海"]):
-        topic, region = "国内政经", "中国"
-    elif any(k in text for k in ["伊朗", "以色列", "加沙", "中东", "红海", "叙利亚", "沙特"]):
-        topic, region = "中东局势", "中东"
-    elif any(k in text for k in ["俄罗斯", "乌克兰", "普京", "russia", "ukraine", "putin"]):
-        topic, region = "俄乌与俄罗斯", "俄罗斯/乌克兰"
-    elif any(k in text for k in ["ai", "芯片", "半导体", "算力", "nvidia", "人工智能"]):
-        topic, region = "AI与科技", "全球"
-    elif any(k in text for k in ["经济", "通胀", "利率", "gdp", "economy", "inflation", "oil", "opec", "金融"]):
-        topic, region = "全球经济", "全球"
-    if is_cn and region == "全球":
-        region = "中国"
-    return topic, region
+
+    # 优先识别中国官方外交/高层活动，避免误归为“其他/中东”
+    cn_diplomacy_keys = [
+        "外交部", "例行记者会", "发言人", "赵乐际", "王毅", "习近平", "李强", "韩正", "丁薛祥",
+        "正式友好访问", "友好访问", "驻华大使", "会见", "会谈", "中联部", "国台办", "国防部",
+        "国务院", "国务院常务会议", "发改委", "财政部", "商务部", "央行"
+    ]
+    if any(k in text for k in cn_diplomacy_keys):
+        if any(k in text for k in ["外交部", "例行记者会", "发言人", "访问", "驻华大使", "会见", "会谈"]):
+            return "外交与高层", "中国"
+        return "国内政经", "中国"
+
+    if any(k in text for k in ["日本", "japan", "tokyo", "首相", "自民党", "防卫省", "自卫队", "日本央行", "日美", "中日", "高市", "石破", "岸田"]):
+        return "日本动态", "日本"
+    if any(k in text for k in ["美国", "白宫", "特朗普", "trump", "white house", "pentagon", "五角大楼", "拜登", "nato", "北约", "欧盟", "european union", "eu "]):
+        return "大国与欧美", "欧美"
+    if any(k in text for k in ["中国", "国内", "解放军", "台海", "台湾", "南海", "北京", "上海", "中央", "全国人大", "政协"]):
+        return "国内政经", "中国"
+    if any(k in text for k in ["伊朗", "以色列", "加沙", "中东", "红海", "叙利亚", "沙特", "也门", "胡塞"]):
+        return "中东局势", "中东"
+    if any(k in text for k in ["俄罗斯", "乌克兰", "普京", "russia", "ukraine", "putin", "kremlin"]):
+        return "俄乌与俄罗斯", "俄罗斯/乌克兰"
+    if any(k in text for k in ["ai", "芯片", "半导体", "算力", "nvidia", "人工智能", "robot", "机器人"]):
+        return "AI与科技", "全球"
+    if any(k in text for k in ["经济", "通胀", "利率", "gdp", "economy", "inflation", "oil", "opec", "金融", "央行", "汇率"]):
+        return "全球经济", "全球"
+
+    if is_cn:
+        return "国内政经", "中国"
+    return "其他", "全球"
 
 def analyze_with_ai(title, is_cn):
     topic_guess, region_guess = infer_tags(title, is_cn)
     key = os.environ.get("DEEPSEEK_API_KEY", DEEPSEEK_API_KEY)
     if not key:
-        return title[:80], [], topic_guess, region_guess
+        return title[:80], [], topic_guess, region_guess, (title[:80] if not is_cn else title)
+
     client = get_ai_client()
     prompt = f"""你是开源情报分析助手。请分析以下新闻标题：
 "{title}"
 
 严格输出纯 JSON（不要 markdown 代码块）：
 {{
+  "title_zh": "如果原标题为英文，翻译为简体中文；如果已是中文，原样返回",
   "summary": "60字以内中文核心摘要",
   "entities": [{{"text": "实体", "label": "ORG/PERSON/LOC"}}],
-  "topic_tag": "日本动态/大国与欧美/国内政经/中东局势/俄乌与俄罗斯/AI与科技/全球经济/其他",
+  "topic_tag": "日本动态/大国与欧美/国内政经/外交与高层/中东局势/俄乌与俄罗斯/AI与科技/全球经济/其他",
   "region_tag": "日本/欧美/中国/中东/俄罗斯/乌克兰/全球"
 }}"""
     try:
@@ -403,10 +385,16 @@ def analyze_with_ai(title, is_cn):
         )
         content = resp.choices[0].message.content.strip().replace("```json", "").replace("```", "").strip()
         data = json.loads(content)
-        return data.get("summary", title[:80]), data.get("entities", []), data.get("topic_tag", topic_guess), data.get("region_tag", region_guess)
+        return (
+            data.get("summary", title[:80]),
+            data.get("entities", []),
+            data.get("topic_tag", topic_guess),
+            data.get("region_tag", region_guess),
+            data.get("title_zh", title)
+        )
     except Exception as e:
         print(f"⚠️ AI 摘要失败: {e}")
-        return title[:80], [], topic_guess, region_guess
+        return title[:80], [], topic_guess, region_guess, title
 
 def collect_articles():
     queries = [
@@ -428,6 +416,28 @@ def collect_articles():
     out.sort(key=lambda x: x.get("published_at", ""), reverse=True)
     return out[:40]
 
+def is_domestic_only_item(it):
+    if it.get("region_tag") in ["中国"]:
+        return True
+    title = str(it.get("title", ""))
+    src = str(it.get("source", ""))
+    text = f"{title} {src}".lower()
+    foreign_markers = [
+        "美国","白宫","特朗普","拜登","俄罗斯","普京","乌克兰","北约","欧盟","欧洲",
+        "中东","伊朗","以色列","加沙","红海","叙利亚","沙特","土耳其",
+        "日本","东京","韩国","朝鲜","印度","台海","台湾","南海","菲律宾","东盟","印太",
+        "全球","国际","世界","联合国","制裁","峰会","大选","五角大楼",
+        "united states","u.s.","usa","trump","white house","biden",
+        "russia","putin","ukraine","nato","eu","europe",
+        "middle east","iran","israel","gaza","red sea",
+        "japan","tokyo","korea","india","taiwan","south china sea","indo-pacific",
+        "global","world","united nations","sanction","tariff","oil","opec",
+        "semiconductor","ai chips","nvidia","pentagon","defense","military"
+    ]
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", title))
+    has_foreign = any(m in text for m in foreign_markers)
+    return has_cjk and not has_foreign
+
 def build_daily_news_pool(scope="🌍 全球+国内综合", existing_news=None):
     if existing_news is not None:
         pool = list(existing_news)
@@ -443,6 +453,7 @@ def build_daily_news_pool(scope="🌍 全球+国内综合", existing_news=None):
             if k not in seen:
                 pool.append(e)
                 seen.add(k)
+
     global_items = [x for x in pool if not is_domestic_only_item(x)]
     domestic_items = [x for x in pool if is_domestic_only_item(x)]
     global_items.sort(key=lambda x: item_time(x).timestamp() if item_time(x) else 0, reverse=True)
@@ -468,11 +479,12 @@ def generate_deep_daily_report(news_list, scope="🌍 全球+国内综合"):
 
     lines = []
     for idx, it in enumerate(news_list[:28], 1):
-        title = it.get("title", "无标题")
+        title = it.get("title_zh") or it.get("title", "无标题")
+        raw = it.get("title", "")
         summary = it.get("summary", "")
         source = it.get("source", "未知来源")
         pub = str(it.get("published_at") or it.get("seendate") or "")[:16]
-        lvl = get_source_level(title, source)["label"]
+        lvl = get_source_level(raw, source)["label"]
         region_tag = "国内" if is_domestic_only_item(it) else "全球/国际"
         lines.append(f"{idx}. [{pub}] [{region_tag}] 来源:{source}（{lvl}）| 标题:{title} | 摘要:{summary or '无'}")
 
@@ -505,6 +517,41 @@ def generate_deep_daily_report(news_list, scope="🌍 全球+国内综合"):
         return resp.choices[0].message.content
     except Exception as e:
         return f"⚠️ 深度内参生成失败: {e}"
+
+def generate_japan_report(items):
+    if not items:
+        return "⚠️ 暂无日本专题情报。"
+    lines = []
+    for idx, it in enumerate(items[:25], 1):
+        t = it.get("title_zh") or it.get("title", "")
+        pub = str(it.get("published_at") or "")[:16]
+        src = zh_source_name(it.get("source", ""))
+        summary = it.get("summary", "")
+        lines.append(f"{idx}. [{pub}] {src} | {t} | {summary}")
+    today_str = datetime.now().strftime("%Y年%m月%d日")
+    prompt = f"""你是一名顶级日本问题与亚太战略研究员。请严格基于以下日本专题情报，撰写《日本全动态深度专题内参》（{today_str}）。
+
+【情报数据】
+{chr(10).join(lines)}
+
+要求：
+1. 按六大板块梳理：首相与内阁、防卫省与自卫队、日美同盟、中日关系、日本央行与经济、科技与产业。
+2. 必须给出明确判断与置信度（高/中/低）。
+3. 趋势推演与后续观察指标。
+"""
+    try:
+        client = get_ai_client()
+        resp = client.chat.completions.create(
+            model=get_model_name(),
+            messages=[
+                {"role": "system", "content": "你是资深日本政军经与中日关系研判专家。"},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.3, timeout=50
+        )
+        return resp.choices[0].message.content
+    except Exception as e:
+        return f"⚠️ 日本专题内参生成失败: {e}"
 
 def save_deep_report_to_history(report_text, scope="🌍 全球+国内综合"):
     if not BASE_URL:
@@ -680,12 +727,52 @@ def update_ledger_status(ledger_id, new_status):
     except Exception:
         return False
 
-def get_due_ledger_summary():
+def snooze_ledger(ledger_id, days=7):
+    if not BASE_URL:
+        return False
+    new_dt = (datetime.now() + timedelta(days=days)).isoformat()
+    try:
+        r = SESSION.patch(
+            f"{BASE_URL}/assessment_ledger?id=eq.{ledger_id}",
+            headers=HEADERS,
+            json={"remind_after": new_dt, "notified_due": False, "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M")},
+            timeout=10
+        )
+        return r.status_code in [200, 204]
+    except Exception:
+        return False
+
+def mark_ledger_notified(ledger_id):
+    if not BASE_URL:
+        return False
+    try:
+        r = SESSION.patch(
+            f"{BASE_URL}/assessment_ledger?id=eq.{ledger_id}",
+            headers=HEADERS,
+            json={"notified_due": True, "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M")},
+            timeout=10
+        )
+        return r.status_code in [200, 204]
+    except Exception:
+        return False
+
+def get_due_ledger_summary(notified_only=False):
     rows = fetch_ledger(100)
-    pending = [r for r in rows if r.get("status") == "待验证"]
     now = datetime.now()
-    due = []
-    for r in pending:
+    due, pending_cnt = [], 0
+    for r in rows:
+        if r.get("status") != "待验证":
+            continue
+        pending_cnt += 1
+        if notified_only and r.get("notified_due"):
+            continue
+        remind_after = parse_time(r.get("remind_after"))
+        if remind_after:
+            now_cmp = datetime.now(remind_after.tzinfo) if remind_after.tzinfo else now
+            if now_cmp < remind_after:
+                continue
+            due.append(r)
+            continue
         created = parse_time(r.get("created_at"))
         if not created:
             continue
@@ -698,7 +785,7 @@ def get_due_ledger_summary():
         now_cmp = datetime.now(created.tzinfo) if created.tzinfo else now
         if now_cmp >= created + timedelta(days=days):
             due.append(r)
-    return due, len(pending)
+    return due, pending_cnt
 
 def hybrid_search(query):
     if not BASE_URL:
@@ -708,7 +795,7 @@ def hybrid_search(query):
     if kw:
         try:
             r = SESSION.get(
-                f"{BASE_URL}/news?select=*&or=(title.ilike.*{kw}*,content.ilike.*{kw}*,summary.ilike.*{kw}*)&limit=30",
+                f"{BASE_URL}/news?select=*&or=(title.ilike.*{kw}*,title_zh.ilike.*{kw}*,content.ilike.*{kw}*,summary.ilike.*{kw}*)&limit=30",
                 headers=HEADERS, timeout=12
             )
             if r.status_code == 200:
@@ -806,7 +893,7 @@ def cluster_news(items, max_clusters=10):
         if is_noise_title(it.get("title", "")):
             continue
         ents = {e.get("text", "").lower() for e in parse_entities(it.get("entities")) if e.get("text")}
-        toks = tokenize_title(it.get("title", ""))
+        toks = tokenize_title(it.get("title_zh") or it.get("title", ""))
         placed = False
         for cl in clusters:
             ent_common = len(ents & cl["entities"])
@@ -846,7 +933,7 @@ LOC_COORDS = {
 def build_map_df(items):
     counts = {}
     for it in items:
-        texts = [str(e.get("text", "")) for e in parse_entities(it.get("entities"))] + [str(it.get("title", ""))]
+        texts = [str(e.get("text", "")) for e in parse_entities(it.get("entities"))] + [str(it.get("title_zh") or it.get("title", ""))]
         seen = set()
         for text in texts:
             lower = text.lower()
@@ -927,13 +1014,16 @@ def make_brief_markdown(title, items, report_text=""):
         "## 二、情报条目与证据链", ""
     ]
     for idx, it in enumerate(items[:30], 1):
-        t = it.get("title", "无标题")
+        t_zh = it.get("title_zh") or it.get("title", "无标题")
+        t_raw = it.get("title", "")
         src = it.get("source", "未知")
-        lvl = get_source_level(t, src)
+        lvl = get_source_level(t_raw, src)
         pub = str(it.get("published_at") or it.get("seendate") or "")[:16]
         url = it.get("url", "")
         summary = it.get("summary", "")
-        lines.append(f"{idx}. **[{lvl['label']}] {t}**")
+        lines.append(f"{idx}. **[{lvl['label']}] {t_zh}**")
+        if t_zh != t_raw:
+            lines.append(f"   - 原文标题：{t_raw}")
         lines.append(f"   - 来源：{src}（{lvl['media']}） | 时间：{pub}")
         if url:
             lines.append(f"   - 原文：{url}")
@@ -994,12 +1084,12 @@ def make_docx_bytes(title, items, report_text=""):
     doc.add_heading("三、情报条目与证据链", level=1)
     table3 = doc.add_table(rows=1, cols=6)
     hdr = table3.rows[0].cells
-    for i, name in enumerate(["序号", "时间", "等级", "来源", "标题", "链接"]):
+    for i, name in enumerate(["序号", "时间", "等级", "来源", "中文标题", "链接"]):
         hdr[i].paragraphs[0].add_run(name).bold = True
     for idx, it in enumerate(items[:25], 1):
-        t = it.get("title", "无标题")
+        t_zh = it.get("title_zh") or it.get("title", "无标题")
         src = it.get("source", "未知")
-        lvl = get_source_level(t, src)["label"]
+        lvl = get_source_level(it.get("title", ""), src)["label"]
         pub = str(it.get("published_at") or it.get("seendate") or "")[:16]
         url = it.get("url", "")
         summary = it.get("summary", "")
@@ -1008,7 +1098,7 @@ def make_docx_bytes(title, items, report_text=""):
         row[1].text = pub
         row[2].text = lvl
         row[3].text = str(src)
-        row[4].text = str(t)[:120]
+        row[4].text = str(t_zh)[:120]
         row[5].text = str(url)[:120]
         if summary:
             doc.add_paragraph(f"[{idx}] 洞察：{summary}")
