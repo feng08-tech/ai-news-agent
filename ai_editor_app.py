@@ -22,25 +22,11 @@ st.set_page_config(page_title="全球政军情报指挥中心", page_icon="🌍"
 # ================= 清爽浅色风格 CSS =================
 st.markdown("""
 <style>
-    .hero-title {
-        font-size: 2.1rem;
-        font-weight: 800;
-        color: #1E3A8A;
-    }
-    .hero-sub {
-        color: #64748b;
-        margin-top: 4px;
-        margin-bottom: 10px;
-        font-size: 0.95rem;
-    }
+    .hero-title { font-size: 2.1rem; font-weight: 800; color: #1E3A8A; }
+    .hero-sub { color: #64748b; margin-top: 4px; margin-bottom: 10px; font-size: 0.95rem; }
     .badge {
-        display: inline-block;
-        padding: 2px 8px;
-        border-radius: 999px;
-        font-size: 0.76rem;
-        font-weight: 600;
-        margin-right: 5px;
-        margin-top: 4px;
+        display: inline-block; padding: 2px 8px; border-radius: 999px;
+        font-size: 0.76rem; font-weight: 600; margin-right: 5px; margin-top: 4px;
         border: 1px solid transparent;
     }
     .badge-high { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
@@ -51,14 +37,8 @@ st.markdown("""
     .badge-src-lv2 { background: #ede9fe; color: #5b21b6; border-color: #c4b5fd; }
     .badge-src-lv1 { background: #f1f5f9; color: #475569; border-color: #cbd5e1; }
     .tag-entity {
-        background: #e2e8f0;
-        color: #475569;
-        padding: 2px 8px;
-        border-radius: 12px;
-        font-size: 0.8em;
-        margin-right: 5px;
-        display: inline-block;
-        margin-top: 5px;
+        background: #e2e8f0; color: #475569; padding: 2px 8px; border-radius: 12px;
+        font-size: 0.8em; margin-right: 5px; display: inline-block; margin-top: 5px;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -150,13 +130,12 @@ def parse_entities(val):
 def is_noise_title(title):
     lower = str(title).lower()
     noise = [
-        "football", "nfl", "nba", "mlb", "nhl",
-        "army navy game", "army-navy", "army navy", "army beats navy", "navy beats army",
-        "ncaa", "espn", "cbs sports", "olympic",
-        "soccer", "basketball", "baseball", "hockey", "tennis", "golf",
-        "橄榄球", "足球", "篮球", "网球", "高尔夫", "棒球", "冰球", "排球",
-        "乒乓", "羽毛", "奥运", "金牌", "夺冠", "季后赛", "总决赛",
-        "娱乐", "明星", "综艺"
+        "football", "nfl", "nba", "mlb", "nhl", "army navy game", "army-navy",
+        "army navy", "army beats navy", "navy beats army", "ncaa", "espn",
+        "cbs sports", "olympic", "soccer", "basketball", "baseball", "hockey",
+        "tennis", "golf", "橄榄球", "足球", "篮球", "网球", "高尔夫", "棒球",
+        "冰球", "排球", "乒乓", "羽毛", "奥运", "金牌", "夺冠", "季后赛",
+        "总决赛", "娱乐", "明星", "综艺"
     ]
     return any(w in lower for w in noise)
 
@@ -183,11 +162,9 @@ SOURCE_ZH_MAP = {
     "Google News Global": "谷歌新闻（全球）",
     "Google News 中文国际": "谷歌新闻（中文国际）",
     "国内综合资讯": "国内综合资讯",
-    "U.S. Department of War (.gov)": "美国战争部（官方）",
-    "CBS Sports": "CBS体育",
-    "ESPN": "ESPN体育",
-    "NCAA.com": "NCAA官网",
-    "Spectrum News": "Spectrum新闻"
+    "日本动态-中文": "日本动态（中文）",
+    "日本动态-英文": "日本动态（英文）",
+    "官方/智库": "官方/智库"
 }
 
 def extract_media(title, source=""):
@@ -242,8 +219,20 @@ def fetch_history():
         pass
     return []
 
+def fetch_ledger():
+    if not base_url or not supabase_key:
+        return []
+    try:
+        r = session.get(f"{base_url}/assessment_ledger?select=*&order=created_at.desc&limit=100", headers=HEADERS, timeout=10)
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return []
+
 all_data = fetch_all_news(200)
 history_data = fetch_history()
+ledger_data = fetch_ledger()
 internals = [i for i in history_data if not str(i.get("topic", "")).startswith("[快讯]")]
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -287,7 +276,7 @@ def translate_titles(titles_tuple):
     prompt = (
         "请将以下英文新闻标题翻译成简体中文。要求：\n"
         "1. 严格按输入顺序，每条译文占一行；\n"
-        "2. 只输出中文译文，不要编号、不要引号、不要任何解释或前后缀；\n"
+        "2. 只输出中文译文，不要编号、不要引号、不要任何解释；\n"
         "3. 专有名词使用常见中文译名，并保留括号英文缩写（如有必要）。\n\n"
         + "\n".join(to_tr)
     )
@@ -384,6 +373,51 @@ def analyze_multi_source(topic, titles_tuple):
     except Exception as e:
         return f"⚠️ 多源研判失败: {e}"
 
+def parse_assessment_meta(text):
+    conf = re.search(r"置信度[：:]\s*(高|中|低)", text)
+    urg = re.search(r"紧迫度[：:]\s*([^\n；;]+)", text)
+    win = re.search(r"时间窗口[：:]\s*([^\n；;]+)", text)
+    return {
+        "confidence": conf.group(1) if conf else "",
+        "urgency": urg.group(1).strip() if urg else "",
+        "time_window": win.group(1).strip() if win else ""
+    }
+
+def save_assessment_to_ledger(item, assess_text, status="待验证"):
+    if not base_url:
+        return False
+    meta = parse_assessment_meta(assess_text)
+    payload = {
+        "title": str(item.get("title", ""))[:300],
+        "source": item.get("source", ""),
+        "url": item.get("url", ""),
+        "topic_tag": item.get("topic_tag", ""),
+        "region_tag": item.get("region_tag", ""),
+        "assessment": assess_text[:6000],
+        "confidence": meta["confidence"],
+        "urgency": meta["urgency"],
+        "time_window": meta["time_window"],
+        "status": status,
+        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M")
+    }
+    try:
+        r = session.post(f"{base_url}/assessment_ledger", headers=HEADERS, json=payload, timeout=12)
+        return r.status_code in [200, 201]
+    except Exception:
+        return False
+
+def update_ledger_status(ledger_id, new_status):
+    try:
+        r = session.patch(
+            f"{base_url}/assessment_ledger?id=eq.{ledger_id}",
+            headers=HEADERS,
+            json={"status": new_status, "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M")},
+            timeout=10
+        )
+        return r.status_code in [200, 204]
+    except Exception:
+        return False
+
 def is_domestic_only_item(it):
     title = str(it.get("title", ""))
     src = str(it.get("source", ""))
@@ -404,171 +438,7 @@ def is_domestic_only_item(it):
     has_foreign = any(m in text for m in foreign_markers)
     return has_cjk and not has_foreign
 
-def fetch_global_rss_for_brief():
-    queries = [
-        ('(geopolitics OR military OR defense OR NATO OR Russia OR Ukraine OR "Middle East" OR Iran OR Israel OR Taiwan OR "South China Sea" OR Japan) when:2d', False, "Google News Global"),
-        ('(global economy OR inflation OR tariffs OR semiconductor OR "AI chips" OR energy OR oil OR OPEC) when:2d', False, "Google News Global"),
-        ('国际 军事 OR 地缘 OR 外交 OR 冲突 OR 制裁 OR 峰会 OR 美国 OR 俄罗斯 OR 中东 OR 欧洲 OR 印太 OR 日本 when:2d', True, "Google News 中文国际"),
-    ]
-    out = []
-    seen = set()
-    for q, is_cn, src_name in queries:
-        arts = fetch_google_rss(q, is_cn=is_cn, max_records=12)
-        for a in arts:
-            key = str(a.get("url") or a.get("title")).strip()
-            if key and key not in seen:
-                a["source"] = src_name
-                seen.add(key)
-                out.append(a)
-    return out
-
-def fetch_japan_comprehensive():
-    q_cn = '日本 (首相 OR 自民党 OR 内阁 OR 防卫省 OR 自卫队 OR 军事 OR 外交 OR 经济 OR 央行 OR 安保 OR 中日 OR 日美 OR 政策 OR 科技 OR 社会) when:3d'
-    q_en = '(Japan OR Tokyo OR "Japanese government" OR "Self-Defense Forces" OR "Bank of Japan") (policy OR defense OR military OR economy OR diplomacy OR China OR US OR trade OR society) when:3d'
-    res_cn = fetch_google_rss(q_cn, is_cn=True, max_records=18)
-    res_en = fetch_google_rss(q_en, is_cn=False, max_records=12)
-    merged = []
-    seen = set()
-    for a in res_cn + res_en:
-        key = str(a.get("url") or a.get("title")).strip()
-        if key and key not in seen:
-            if a.get("source") == "Google News":
-                a["source"] = "Google News（日本/英文）"
-            seen.add(key)
-            merged.append(a)
-    merged.sort(key=lambda x: item_time(x).timestamp() if item_time(x) else 0, reverse=True)
-    return merged
-
-def build_daily_news_pool(scope="🌍 全球+国内综合"):
-    merged = {}
-    seen_titles = set()
-
-    for it in (all_data or []):
-        title = str(it.get("title", "")).strip()
-        if not title or is_noise_title(title):
-            continue
-        key = str(it.get("url") or title).strip()
-        if key and key not in merged:
-            merged[key] = it
-            seen_titles.add(title.lower())
-
-    if scope in ["🌍 全球+国内综合", "🌍 全球军政与地缘战略"]:
-        for it in fetch_global_rss_for_brief():
-            title = str(it.get("title", "")).strip()
-            if not title or is_noise_title(title):
-                continue
-            key = str(it.get("url") or title).strip()
-            if key not in merged and title.lower() not in seen_titles:
-                merged[key] = it
-                seen_titles.add(title.lower())
-
-    pool = list(merged.values())
-    global_items = [it for it in pool if not is_domestic_only_item(it)]
-    domestic_items = [it for it in pool if is_domestic_only_item(it)]
-
-    global_items.sort(key=lambda x: item_time(x).timestamp() if item_time(x) else 0, reverse=True)
-    domestic_items.sort(key=lambda x: item_time(x).timestamp() if item_time(x) else 0, reverse=True)
-
-    if scope == "🌍 全球军政与地缘战略":
-        return global_items[:35] if global_items else pool[:35]
-    elif scope == "🇨🇳 国内政经与战略动态":
-        return domestic_items[:35] if domestic_items else pool[:35]
-    else:
-        picked = []
-        g_limit = min(len(global_items), 24)
-        d_limit = min(len(domestic_items), 14)
-        picked.extend(global_items[:g_limit])
-        picked.extend(domestic_items[:d_limit])
-        return picked[:38] if picked else pool[:35]
-
-def generate_deep_daily_report(news_list, scope="🌍 全球+国内综合"):
-    if not news_list:
-        return "⚠️ 没有可用于生成内参的情报数据。"
-
-    if scope == "🌍 全球军政与地缘战略":
-        report_title = "《全球军政与地缘战略动态深度内参》"
-        focus_req = "重点聚焦全球地缘博弈、大国关系、军事国防、局部冲突、制裁与能源航道安全，同时兼顾全球科技与经贸对安全格局的影响。"
-    elif scope == "🇨🇳 国内政经与战略动态":
-        report_title = "《国内政经与战略动态深度内参》"
-        focus_req = "重点聚焦中国国内政策、宏观经济、产业科技、国防外交与社情动态。"
-    else:
-        report_title = "《全球政军与国内政经深度内参》"
-        focus_req = "必须同时覆盖全球主要地区（美国/欧洲/俄罗斯与乌克兰/中东/印太/日本/台海/南海/全球南方）与中国国内政经动向，禁止只写单一国内议题。"
-
-    lines = []
-    for idx, item in enumerate(news_list[:38], 1):
-        title = item.get("title", "无标题")
-        summary = item.get("summary", "")
-        source = item.get("source", "未知来源")
-        pub = str(item.get("published_at") or item.get("seendate") or "")[:16]
-        lvl = get_source_level(title, source)["label"]
-        region_tag = "国内" if is_domestic_only_item(item) else "全球/国际"
-        lines.append(f"{idx}. [{pub}] [{region_tag}] 来源:{source}（{lvl}）| 标题:{title} | 摘要:{summary or '无'}")
-
-    context = "\n".join(lines)
-    today_str = datetime.now().strftime("%Y年%m月%d日")
-
-    prompt = f"""你是一名顶级开源情报首席分析师。请严格基于以下 {len(lines)} 条情报数据，撰写{report_title}（{today_str}）。
-
-【范围要求】
-{focus_req}
-
-【情报数据】
-{context}
-
-【输出要求】
-引用具体事实与来源，判断必须明确并标注置信度（高/中/低），按以下五部分输出：
-1. 全球核心研判与明确判断（若为国内范围则改为国内核心研判）
-2. 重点情报详细梳理：
-   - 🌍 全球地缘与大国博弈（美国/欧洲/俄乌/中东/印太/日本/台海/南海等）
-   - ⚔️ 军事、国防与安全动态
-   - 💻 全球科技、AI算力与半导体供应链
-   - 📈 全球经济、能源、金融与贸易政策
-   - 🇨🇳 中国国内政经与政策动态
-3. 多源对比与舆论倾向
-4. 趋势推演与风险预警（短期1-7天、中期1-3月、A/B/C情景）
-5. 下一步关键观察指标
-"""
-    try:
-        client = get_ai_client()
-        resp = client.chat.completions.create(
-            model=get_model_name(),
-            messages=[{"role": "system", "content": "你是资深全球政军与地缘情报研判主管，擅长跨区域综合研判。"}, {"role": "user", "content": prompt}],
-            temperature=0.3, timeout=50
-        )
-        return resp.choices[0].message.content
-    except Exception as e:
-        return f"⚠️ 深度内参生成失败: {e}"
-
-def save_deep_report_to_history(report_text, scope="🌍 全球+国内综合"):
-    if not base_url or not supabase_key:
-        return "error: 未配置 Supabase"
-    payload = {
-        "topic": f"[每日内参][{scope}] 全球军政与国内政经深度内参 {datetime.now().strftime('%Y-%m-%d')}",
-        "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
-        "summary": report_text
-    }
-    try:
-        r = session.post(f"{base_url}/history", headers=HEADERS, json=payload, timeout=15)
-        return "success" if r.status_code in [200, 201] else f"error: {r.text}"
-    except Exception as e:
-        return f"error: {e}"
-
-def send_to_wecom(title_zh, title_en, url):
-    if not wecom_webhook:
-        return "未配置企业微信 Webhook"
-    try:
-        content = f"### 🚨 情报推送\n> **标题：** {title_zh}\n> **原文：** {str(title_en)[:150]}\n\n[点击阅读原文]({url})"
-        payload = {"msgtype": "markdown", "markdown": {"content": content[:1800]}}
-        r = session.post(wecom_webhook, json=payload, timeout=10)
-        if r.status_code == 200 and r.json().get("errcode") == 0:
-            return "success"
-        return "fail"
-    except Exception:
-        return "fail"
-
-# ================= 5. 抓取与混合检索 =================
-def fetch_google_rss(query, is_cn=True, max_records=10):
+def fetch_google_rss(query, is_cn=True, max_records=10, source_name=None):
     try:
         if is_cn:
             url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
@@ -580,7 +450,7 @@ def fetch_google_rss(query, is_cn=True, max_records=10):
         root = ET.fromstring(r.content)
         articles = []
         for item in root.findall(".//item")[:max_records]:
-            title = item.findtext("title") or ""
+            title = (item.findtext("title") or "").replace("\n", " ").strip()
             if not title or is_noise_title(title):
                 continue
             pub_raw = item.findtext("pubDate") or ""
@@ -591,7 +461,7 @@ def fetch_google_rss(query, is_cn=True, max_records=10):
                 pub_fmt = pub_raw or datetime.now().strftime("%Y-%m-%d %H:%M")
             articles.append({
                 "title": title, "content": title, "summary": "",
-                "source": "国内综合资讯" if is_cn else "Google News",
+                "source": source_name or ("国内综合资讯" if is_cn else "Google News"),
                 "url": item.findtext("link") or "",
                 "published_at": pub_fmt, "seendate": pub_fmt, "entities": []
             })
@@ -601,7 +471,22 @@ def fetch_google_rss(query, is_cn=True, max_records=10):
 
 def fetch_domestic_news_now():
     keyword = "中国 (政策 OR 经济 OR 科技 OR 军事 OR 外交 OR 解放军 OR 国务院 OR 产业 OR 社会)"
-    return fetch_google_rss(keyword, is_cn=True, max_records=12)
+    return fetch_google_rss(keyword, is_cn=True, max_records=12, source_name="国内综合资讯")
+
+def fetch_japan_comprehensive():
+    q_cn = '日本 (首相 OR 自民党 OR 内阁 OR 防卫省 OR 自卫队 OR 军事 OR 外交 OR 经济 OR 央行 OR 安保 OR 中日 OR 日美 OR 政策 OR 科技 OR 社会) when:3d'
+    q_en = '(Japan OR Tokyo OR "Japanese government" OR "Self-Defense Forces" OR "Bank of Japan") (policy OR defense OR military OR economy OR diplomacy OR China OR US OR trade OR society) when:3d'
+    res_cn = fetch_google_rss(q_cn, is_cn=True, max_records=16, source_name="日本动态-中文")
+    res_en = fetch_google_rss(q_en, is_cn=False, max_records=12, source_name="日本动态-英文")
+    merged = []
+    seen = set()
+    for a in res_cn + res_en:
+        key = str(a.get("url") or a.get("title")).strip()
+        if key and key not in seen:
+            seen.add(key)
+            merged.append(a)
+    merged.sort(key=lambda x: item_time(x).timestamp() if item_time(x) else 0, reverse=True)
+    return merged
 
 def hybrid_search(query):
     if not base_url:
@@ -668,7 +553,7 @@ def hybrid_search(query):
             pass
     return results, fallback
 
-# ================= 6. 过滤、聚类、地图、图谱 =================
+# ================= 5. 过滤/聚类/地图/图谱 =================
 def item_time(item):
     return parse_time(item.get("published_at") or item.get("seendate") or item.get("time"))
 
@@ -735,15 +620,24 @@ def cluster_news(items, max_clusters=10):
     return clusters[:max_clusters]
 
 LOC_COORDS = {
-    "中国": ("中国", 35.0, 105.0), "china": ("中国", 35.0, 105.0), "北京": ("北京", 39.9, 116.4), "beijing": ("北京", 39.9, 116.4),
-    "上海": ("上海", 31.2, 121.5), "shanghai": ("上海", 31.2, 121.5), "台湾": ("台湾", 23.7, 121.0), "台海": ("台海", 24.0, 119.5),
-    "南海": ("南海", 12.0, 114.0), "south china sea": ("南海", 12.0, 114.0), "美国": ("美国", 38.0, -97.0), "united states": ("美国", 38.0, -97.0),
-    "伊朗": ("伊朗", 32.0, 53.0), "iran": ("伊朗", 32.0, 53.0), "德黑兰": ("德黑兰", 35.7, 51.4), "tehran": ("德黑兰", 35.7, 51.4),
-    "俄罗斯": ("俄罗斯", 60.0, 90.0), "russia": ("俄罗斯", 60.0, 90.0), "莫斯科": ("莫斯科", 55.75, 37.6), "moscow": ("莫斯科", 55.75, 37.6),
-    "乌克兰": ("乌克兰", 49.0, 32.0), "ukraine": ("乌克兰", 49.0, 32.0), "基辅": ("基辅", 50.45, 30.5), "kyiv": ("基辅", 50.45, 30.5),
-    "日本": ("日本", 36.0, 138.0), "japan": ("日本", 36.0, 138.0), "东京": ("东京", 35.7, 139.7), "tokyo": ("东京", 35.7, 139.7),
-    "以色列": ("以色列", 31.0, 34.8), "israel": ("以色列", 31.0, 34.8), "加沙": ("加沙", 31.5, 34.5), "gaza": ("加沙", 31.5, 34.5),
-    "红海": ("红海", 20.0, 38.0), "red sea": ("红海", 20.0, 38.0), "印度": ("印度", 21.0, 78.0), "india": ("印度", 21.0, 78.0)
+    "中国": ("中国", 35.0, 105.0), "china": ("中国", 35.0, 105.0),
+    "北京": ("北京", 39.9, 116.4), "beijing": ("北京", 39.9, 116.4),
+    "上海": ("上海", 31.2, 121.5), "shanghai": ("上海", 31.2, 121.5),
+    "台湾": ("台湾", 23.7, 121.0), "台海": ("台海", 24.0, 119.5), "taiwan": ("台湾", 23.7, 121.0),
+    "南海": ("南海", 12.0, 114.0), "south china sea": ("南海", 12.0, 114.0),
+    "美国": ("美国", 38.0, -97.0), "united states": ("美国", 38.0, -97.0),
+    "伊朗": ("伊朗", 32.0, 53.0), "iran": ("伊朗", 32.0, 53.0),
+    "德黑兰": ("德黑兰", 35.7, 51.4), "tehran": ("德黑兰", 35.7, 51.4),
+    "俄罗斯": ("俄罗斯", 60.0, 90.0), "russia": ("俄罗斯", 60.0, 90.0),
+    "莫斯科": ("莫斯科", 55.75, 37.6), "moscow": ("莫斯科", 55.75, 37.6),
+    "乌克兰": ("乌克兰", 49.0, 32.0), "ukraine": ("乌克兰", 49.0, 32.0),
+    "基辅": ("基辅", 50.45, 30.5), "kyiv": ("基辅", 50.45, 30.5),
+    "日本": ("日本", 36.0, 138.0), "japan": ("日本", 36.0, 138.0),
+    "东京": ("东京", 35.7, 139.7), "tokyo": ("东京", 35.7, 139.7),
+    "以色列": ("以色列", 31.0, 34.8), "israel": ("以色列", 31.0, 34.8),
+    "加沙": ("加沙", 31.5, 34.5), "gaza": ("加沙", 31.5, 34.5),
+    "红海": ("红海", 20.0, 38.0), "red sea": ("红海", 20.0, 38.0),
+    "印度": ("印度", 21.0, 78.0), "india": ("印度", 21.0, 78.0)
 }
 
 def build_map_df(items):
@@ -852,7 +746,7 @@ def make_brief_markdown(title, items, report_text=""):
     lines += ["## 三、来源附录", "AI 研判结论需结合原文链接人工复核。"]
     return "\n".join(lines)
 
-# ================= 7. 侧边栏 =================
+# ================= 6. 侧边栏 =================
 sources_list = sorted({str(x.get("source", "")) for x in all_data if x.get("source")})[:30] if all_data else []
 
 with st.sidebar:
@@ -922,20 +816,18 @@ with st.sidebar:
         st.session_state.logged_in = False
         st.rerun()
 
-# ================= 8. 通用渲染 =================
+# ================= 7. 通用渲染 =================
 def render_confidence_badges(text):
-    m_conf = re.search(r"置信度[：:]\s*(高|中|低)", text)
-    m_urg = re.search(r"紧迫度[：:]\s*([^\n；;]+)", text)
-    m_win = re.search(r"时间窗口[：:]\s*([^\n；;]+)", text)
+    meta = parse_assessment_meta(text)
     badges = []
-    if m_conf:
-        lvl = m_conf.group(1)
+    if meta["confidence"]:
+        lvl = meta["confidence"]
         cls = "badge-high" if lvl == "高" else ("badge-mid" if lvl == "中" else "badge-low")
         badges.append(f'<span class="badge {cls}">置信度：{lvl}</span>')
-    if m_urg:
-        badges.append(f'<span class="badge badge-mid">紧迫度：{m_urg.group(1).strip()}</span>')
-    if m_win:
-        badges.append(f'<span class="badge badge-low">窗口：{m_win.group(1).strip()}</span>')
+    if meta["urgency"]:
+        badges.append(f'<span class="badge badge-mid">紧迫度：{meta["urgency"]}</span>')
+    if meta["time_window"]:
+        badges.append(f'<span class="badge badge-low">窗口：{meta["time_window"]}</span>')
     if badges:
         st.markdown("".join(badges), unsafe_allow_html=True)
 
@@ -959,6 +851,10 @@ def render_news_item(item, prefix="item", show_similarity=False, allow_push=True
 
         badges_html = f'<span class="badge {src_info["css"]}">{src_info["label"]} · {src_info["media"]}</span>'
         badges_html += f'<span class="badge badge-low">来源：{source}</span>'
+        if item.get("topic_tag"):
+            badges_html += f'<span class="badge badge-low">主题：{item.get("topic_tag")}</span>'
+        if item.get("region_tag"):
+            badges_html += f'<span class="badge badge-low">区域：{item.get("region_tag")}</span>'
         if item.get("hit_type"):
             badges_html += f'<span class="badge badge-mid">{item.get("hit_type")}</span>'
         if show_similarity and item.get("similarity") is not None:
@@ -1021,6 +917,13 @@ def render_news_item(item, prefix="item", show_similarity=False, allow_push=True
             with st.container(border=True):
                 st.markdown(st.session_state[assess_key])
                 render_confidence_badges(st.session_state[assess_key])
+                ledger_btn_key = f"ledger_btn_{k}"
+                if st.button("📌 存入判断台账（供后续回测）", key=ledger_btn_key, use_container_width=True):
+                    ok = save_assessment_to_ledger(item, st.session_state[assess_key], status="待验证")
+                    if ok:
+                        st.success("✅ 已存入判断台账！可在『📒 判断台账与回测』中跟踪验证状态。")
+                    else:
+                        st.error("❌ 保存台账失败，请检查 assessment_ledger 表与权限。")
 
         if cross_key in st.session_state:
             with st.container(border=True):
@@ -1081,11 +984,11 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
             zh_title=zh_map.get(raw_t)
         )
 
-# ================= 9. 导航（主页面顶部板块） =================
+# ================= 8. 导航 =================
 st.markdown("""
 <div>
   <div class="hero-title">🌍 全球政军情报指挥中心</div>
-  <div class="hero-sub">原文证据链 · 信源分级 · 多源交叉验证 · 结构化智能研判 · 国内与国际态势感知</div>
+  <div class="hero-sub">原文证据链 · 信源分级 · 多源交叉验证 · 结构化智能研判 · 判断台账回测 · 实体档案</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -1095,7 +998,9 @@ NAV_OPTIONS = [
     "🎯 重点追踪",
     "🌐 实时检索",
     "🛰️ AI 语义检索",
-    "💬 AI 情报参谋"
+    "💬 AI 情报参谋",
+    "📒 判断台账与回测",
+    "🏷️ 实体档案"
 ]
 
 try:
@@ -1118,7 +1023,7 @@ def sync_nav_query():
 
 nav = st.radio("导航", NAV_OPTIONS, horizontal=True, key="main_nav", label_visibility="collapsed", on_change=sync_nav_query)
 
-# ================= 10. 各主页面板块 =================
+# ================= 9. 各页面 =================
 if nav == "📊 情报大屏":
     st.subheader("📈 情报态势感知大屏")
     filtered_all = apply_filters(all_data, filter_days, selected_sources, min_level_rank, sort_by)
@@ -1240,14 +1145,12 @@ if nav == "📊 情报大屏":
             horizontal=True,
             key="brief_scope"
         )
-
         c_btn1, c_btn2, c_btn3 = st.columns(3)
         with c_btn1:
             if st.button("🧠 生成/更新今日深度内参", type="primary", use_container_width=True):
                 if consume_llm():
-                    with st.spinner("正在汇聚全球与国内最新情报并生成深度内参..."):
-                        daily_pool = build_daily_news_pool(scope)
-                        st.session_state["deep_report"] = generate_deep_daily_report(daily_pool, scope)
+                    with st.spinner("AI 正在撰写深度内参..."):
+                        st.session_state["deep_report"] = generate_deep_daily_report(filtered_all, scope)
                         st.session_state["deep_report_scope"] = scope
         with c_btn2:
             if st.session_state.get("deep_report"):
@@ -1261,21 +1164,10 @@ if nav == "📊 情报大屏":
                             st.rerun()
                         else:
                             st.error(f"❌ 保存失败: {save_res}")
-
-        if scope == "🌍 全球军政与地缘战略":
-            matched_internals = [i for i in internals if "全球" in str(i.get("topic", "")) or "地缘" in str(i.get("topic", "")) or "军政" in str(i.get("topic", ""))]
-            export_title = "全球军政与地缘战略动态深度内参"
-        elif scope == "🇨🇳 国内政经与战略动态":
-            matched_internals = [i for i in internals if "国内" in str(i.get("topic", "")) or "中国" in str(i.get("topic", ""))]
-            export_title = "国内政经与战略动态深度内参"
-        else:
-            matched_internals = [i for i in internals if "综合" in str(i.get("topic", "")) or "全球" in str(i.get("topic", ""))]
-            export_title = "全球政军与国内政经深度内参"
-
         with c_btn3:
-            current_report = st.session_state.get("deep_report") or (matched_internals[0].get("summary") if matched_internals else "")
+            current_report = st.session_state.get("deep_report") or (internals[0].get("summary") if internals else "")
             if current_report:
-                brief_md = make_brief_markdown(export_title, all_data[:30], current_report)
+                brief_md = make_brief_markdown("全球军政与国内政经深度内参", filtered_all, current_report)
                 st.download_button(
                     "📥 导出深度内参简报", data=brief_md,
                     file_name=f"daily_brief_{datetime.now().strftime('%Y%m%d')}.md",
@@ -1287,16 +1179,12 @@ if nav == "📊 情报大屏":
                 st.caption(f"当前生成范围：{st.session_state.get('deep_report_scope', scope)}")
                 st.markdown(st.session_state["deep_report"])
                 render_confidence_badges(st.session_state["deep_report"])
-        elif matched_internals:
+        elif internals:
             with st.container(border=True):
-                st.caption(f"最新历史内参：{matched_internals[0].get('time', '')} | {matched_internals[0].get('topic', '')}")
-                st.markdown(str(matched_internals[0].get("summary")))
+                st.caption(f"最新历史内参：{internals[0].get('time', '')} | {internals[0].get('topic', '')}")
+                st.markdown(str(internals[0].get("summary")))
         else:
-            st.info("当前范围暂无匹配的历史全球内参，请点击上方『🧠 生成/更新今日深度内参』获取最新全球信息。")
-            if internals:
-                with st.expander("查看其他历史范围内参（旧归档）"):
-                    st.caption(f"{internals[0].get('time', '')} | {internals[0].get('topic', '')}")
-                    st.markdown(str(internals[0].get("summary")))
+            st.warning("暂无深度内参，请点击上方按钮生成。")
 
     with tab_fl:
         col_dom1, col_dom2 = st.columns(2)
@@ -1317,7 +1205,7 @@ if nav == "📊 情报大屏":
                 show_similarity=False, page_key="dom_page", export_title="国内快讯简报"
             )
         else:
-            domestic_news = [it for it in apply_filters(all_data, filter_days, selected_sources, min_level_rank, sort_by) if re.search(r"[\u4e00-\u9fff]", str(it.get("title", "")))]
+            domestic_news = [it for it in filtered_all if re.search(r"[\u4e00-\u9fff]", str(it.get("title", "")))]
             if domestic_news:
                 render_paged_results(
                     domestic_news, prefix="domestic_db", show_similarity=False,
@@ -1328,7 +1216,7 @@ if nav == "📊 情报大屏":
 
 elif nav == "🧩 事件聚合与验证":
     st.subheader("🧩 事件自动聚合与多源验证")
-    st.caption("独立板块：自动将多源报道按实体与语义聚类，主标题中文化并保留英文原文对照，支持单事件多源交叉研判。")
+    st.caption("自动聚类多源报道；主标题中文化并保留英文原文对照；按时间线展示事件演进，支持单事件交叉研判。")
 
     filtered_agg = apply_filters(all_data, filter_days, selected_sources, min_level_rank, sort_by)
     if not filtered_agg:
@@ -1345,51 +1233,56 @@ elif nav == "🧩 事件聚合与验证":
         c3.metric("多源交叉事件数", multi_src_cnt)
         st.divider()
 
-        if not clusters:
-            st.info("暂无事件聚类。")
-        else:
-            for ci, cl in enumerate(clusters):
-                cluster_titles = [x.get("title", "") for x in cl["items"] if x.get("title")]
-                if not cluster_titles:
-                    continue
-                translated_cluster_titles = translate_titles(tuple(cluster_titles[:8]))
-                main_zh = translated_cluster_titles[0] if translated_cluster_titles else cluster_titles[0]
+        for ci, cl in enumerate(clusters):
+            cluster_titles = [x.get("title", "") for x in cl["items"] if x.get("title")]
+            if not cluster_titles:
+                continue
+            translated_cluster_titles = translate_titles(tuple(cluster_titles[:8]))
+            main_zh = translated_cluster_titles[0] if translated_cluster_titles else cluster_titles[0]
 
-                cluster_sources_en = sorted({extract_media(x.get("title", ""), x.get("source", "")) for x in cl["items"]})
-                cluster_sources_zh = [zh_source_name(s) for s in cluster_sources_en]
-                times = [str(x.get("published_at", ""))[:16] for x in cl["items"] if x.get("published_at")]
+            cluster_sources_en = sorted({extract_media(x.get("title", ""), x.get("source", "")) for x in cl["items"]})
+            cluster_sources_zh = [zh_source_name(s) for s in cluster_sources_en]
+            timeline_items = sorted(
+                cl["items"],
+                key=lambda x: item_time(x).timestamp() if item_time(x) else 0
+            )
+            times = [str(x.get("published_at", ""))[:16] for x in timeline_items if x.get("published_at")]
 
-                ck = stable_key(f"cluster_page_{ci}_{str(cluster_titles[:2])}")
-                with st.container(border=True):
-                    st.markdown(f"#### 🧩 事件聚合 #{ci+1}：{main_zh}")
-                    if main_zh != cluster_titles[0]:
-                        st.caption(f"原文标题：{cluster_titles[0]}")
+            ck = stable_key(f"cluster_page_{ci}_{str(cluster_titles[:2])}")
+            with st.container(border=True):
+                st.markdown(f"#### 🧩 事件聚合 #{ci+1}：{main_zh}")
+                if main_zh != cluster_titles[0]:
+                    st.caption(f"原文标题：{cluster_titles[0]}")
 
-                    st.caption(
-                        f"相关信源数：{len(cluster_sources_zh)} | 首现：{min(times) if times else '未知'} | 最新：{max(times) if times else '未知'}"
-                    )
-                    st.markdown("**涉及信源：** " + "、".join(cluster_sources_zh[:8]))
+                st.caption(
+                    f"相关信源数：{len(cluster_sources_zh)} | 首现：{min(times) if times else '未知'} | 最新：{max(times) if times else '未知'}"
+                )
+                st.markdown("**涉及信源：** " + "、".join(cluster_sources_zh[:8]))
 
-                    with st.expander("查看该事件多源标题对比（中英对照）"):
-                        for idx_t, t_en in enumerate(cluster_titles[:8]):
-                            t_zh = translated_cluster_titles[idx_t] if idx_t < len(translated_cluster_titles) else t_en
-                            st.markdown(f"- **{t_zh}**")
-                            if t_zh != t_en:
-                                st.caption(f"  原文：{t_en}")
+                # 事件时间线
+                with st.expander("🕒 查看事件时间线（中文标题 + 英文原文）"):
+                    for idx_t, t_item in enumerate(timeline_items[:10]):
+                        t_en = t_item.get("title", "")
+                        t_zh = translated_cluster_titles[idx_t] if idx_t < len(translated_cluster_titles) else t_en
+                        t_time = str(t_item.get("published_at") or t_item.get("seendate") or "")[:16]
+                        t_src = zh_source_name(extract_media(t_en, t_item.get("source", "")))
+                        st.markdown(f"- **{t_time}** | {t_src} | {t_zh}")
+                        if t_zh != t_en:
+                            st.caption(f"  原文：{t_en}")
 
-                    cross_key = f"cluster_cross_{ck}"
-                    if st.button("🕵️‍♂️ 对该事件进行多源交叉研判", key=f"btn_cluster_{ci}_{ck}"):
-                        if consume_llm():
-                            with st.spinner("正在多源交叉研判..."):
-                                st.session_state[cross_key] = analyze_multi_source(
-                                    main_zh,
-                                    tuple(translated_cluster_titles[:6]) if translated_cluster_titles else tuple(cluster_titles[:6])
-                                )
+                cross_key = f"cluster_cross_{ck}"
+                if st.button("🕵️‍♂️ 对该事件进行多源交叉研判", key=f"btn_cluster_{ci}_{ck}"):
+                    if consume_llm():
+                        with st.spinner("正在多源交叉研判..."):
+                            st.session_state[cross_key] = analyze_multi_source(
+                                main_zh,
+                                tuple(translated_cluster_titles[:6]) if translated_cluster_titles else tuple(cluster_titles[:6])
+                            )
 
-                    if cross_key in st.session_state:
-                        with st.container(border=True):
-                            st.markdown(st.session_state[cross_key])
-                            render_confidence_badges(st.session_state[cross_key])
+                if cross_key in st.session_state:
+                    with st.container(border=True):
+                        st.markdown(st.session_state[cross_key])
+                        render_confidence_badges(st.session_state[cross_key])
 
 elif nav == "🎯 重点追踪":
     st.subheader("🎯 重点人物、国内议题与全球核心赛道追踪")
@@ -1599,3 +1492,137 @@ elif nav == "💬 AI 情报参谋":
                         st.markdown(response_text)
 
         st.session_state.messages.append({"role": "assistant", "content": response_text})
+
+elif nav == "📒 判断台账与回测":
+    st.subheader("📒 判断台账与研判回测")
+    st.caption("将 AI 研判存入台账并人工标注验证状态，用于回测研判准确率。")
+
+    ledger_data = fetch_ledger()
+    if not ledger_data:
+        st.info("暂无判断台账记录。请先在任意情报卡片点击『🧠 智能研判』，再点击『📌 存入判断台账』。")
+    else:
+        total = len(ledger_data)
+        pending = sum(1 for x in ledger_data if x.get("status") == "待验证")
+        verified = sum(1 for x in ledger_data if x.get("status") == "已验证")
+        falsified = sum(1 for x in ledger_data if x.get("status") == "证伪")
+        partial = sum(1 for x in ledger_data if x.get("status") == "部分正确")
+        decided = verified + falsified + partial
+        acc = (verified + partial) / decided * 100 if decided else 0
+
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric("判断总数", total)
+        c2.metric("待验证", pending)
+        c3.metric("已验证", verified)
+        c4.metric("证伪", falsified)
+        c5.metric("准确率", f"{acc:.1f}%")
+
+        st.divider()
+        for idx, row in enumerate(ledger_data[:50]):
+            lid = row.get("id", idx)
+            title = str(row.get("title", "无标题"))
+            status = str(row.get("status", "待验证"))
+            conf = str(row.get("confidence", ""))
+            urg = str(row.get("urgency", ""))
+            win = str(row.get("time_window", ""))
+            src = str(row.get("source", ""))
+            url = str(row.get("url", ""))
+            assess = str(row.get("assessment", ""))
+            created = str(row.get("created_at", ""))[:16].replace("T", " ")
+
+            badge_cls = "badge-high" if conf == "高" else ("badge-mid" if conf == "中" else "badge-low")
+            status_cls = "badge-src-lv4" if status == "已验证" else ("badge-high" if status == "证伪" else ("badge-mid" if status == "部分正确" else "badge-low"))
+
+            with st.container(border=True):
+                st.markdown(f"**{title}**")
+                st.markdown(
+                    f'<span class="badge {badge_cls}">置信度：{conf or "未知"}</span>'
+                    f'<span class="badge badge-low">紧迫度：{urg or "未知"}</span>'
+                    f'<span class="badge badge-low">窗口：{win or "未知"}</span>'
+                    f'<span class="badge {status_cls}">状态：{status}</span>',
+                    unsafe_allow_html=True
+                )
+                st.caption(f"来源：{src} | 创建：{created}")
+
+                with st.expander("查看研判全文"):
+                    st.markdown(assess)
+
+                c_a, c_b, c_c = st.columns([1, 2, 1])
+                with c_a:
+                    if url:
+                        st.link_button("🔗 原文", url, use_container_width=True)
+                with c_b:
+                    new_status = st.selectbox(
+                        "更新验证状态",
+                        ["待验证", "已验证", "证伪", "部分正确"],
+                        index=["待验证", "已验证", "证伪", "部分正确"].index(status) if status in ["待验证", "已验证", "证伪", "部分正确"] else 0,
+                        key=f"ledger_status_{lid}"
+                    )
+                with c_c:
+                    if st.button("保存状态", key=f"ledger_save_{lid}", use_container_width=True):
+                        ok = update_ledger_status(lid, new_status)
+                        if ok:
+                            st.success("✅ 已更新")
+                            time.sleep(0.6)
+                            st.rerun()
+                        else:
+                            st.error("❌ 更新失败")
+
+elif nav == "🏷️ 实体档案":
+    st.subheader("🏷️ 实体档案与关联追踪")
+    st.caption("输入实体名称（中英文均可），查看相关新闻、时间趋势与共现实体。")
+
+    default_entity = st.session_state.get("entity_query", "日本")
+    entity_query = st.text_input("实体名称", value=default_entity, placeholder="例如：日本、防卫省、Nvidia、伊朗", key="entity_query_input")
+    if st.button("🔍 查询实体档案", type="primary"):
+        st.session_state["entity_query"] = entity_query.strip()
+
+    q = st.session_state.get("entity_query", "").strip()
+    if not q:
+        st.info("请输入实体名称并点击查询。")
+    else:
+        q_lower = q.lower()
+        matched = []
+        for it in all_data:
+            title = str(it.get("title", "")).lower()
+            ents = parse_entities(it.get("entities"))
+            ent_hit = any(q_lower in str(e.get("text", "")).lower() for e in ents)
+            if ent_hit or q_lower in title:
+                matched.append(it)
+
+        if not matched:
+            st.warning(f"暂未找到与「{q}」相关的情报。")
+        else:
+            matched_sorted = sorted(matched, key=lambda x: item_time(x).timestamp() if item_time(x) else 0, reverse=True)
+            st.success(f"与「{q}」相关的情报共 {len(matched_sorted)} 条")
+
+            # 时间趋势
+            dates = [item_time(it).date() for it in matched_sorted if item_time(it)]
+            if dates:
+                tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
+                fig = px.bar(tdf, x="date", y="数量", title=f"「{q}」热度趋势", color_discrete_sequence=["#3b82f6"])
+                fig.update_layout(
+                    height=220, margin=dict(l=0, r=0, t=30, b=0),
+                    paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                    font=dict(color="#334155")
+                )
+                st.plotly_chart(fig, use_container_width=True)
+
+            # 关联实体统计
+            co_entities = {}
+            for it in matched_sorted:
+                for e in parse_entities(it.get("entities")):
+                    txt = str(e.get("text", "")).strip()
+                    if txt and txt.lower() != q_lower:
+                        co_entities[txt] = co_entities.get(txt, 0) + 1
+            if co_entities:
+                top_co = sorted(co_entities.items(), key=lambda x: x[1], reverse=True)[:10]
+                st.markdown("**🔗 高频关联实体**")
+                tags = "".join([f'<span class="tag-entity">{name} × {cnt}</span>' for name, cnt in top_co])
+                st.markdown(tags, unsafe_allow_html=True)
+
+            st.divider()
+            st.markdown("**📰 相关情报列表**")
+            render_paged_results(
+                matched_sorted, prefix=f"entity_{stable_key(q)}", show_similarity=False,
+                page_key="entity_page", export_title=f"{q} 实体档案情报简报"
+            )
