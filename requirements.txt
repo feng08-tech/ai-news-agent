@@ -11,3 +11,4 @@ altair
 fastembed
 plotly
 python-docx
+openpyxl
