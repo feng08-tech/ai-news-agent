@@ -4,6 +4,7 @@ import time
 import urllib.parse
 from datetime import datetime
 from jobs import intel_core as core
+from jobs import verification as ver
 
 def print_env_diag():
     print("🔍 环境变量检查：", flush=True)
@@ -115,10 +116,10 @@ def main():
     pool_source = recent if recent else new_articles
     print(f"📚 用于推送与内参的池子共 {len(pool_source)} 条", flush=True)
 
-    # 1. 突发警报 + 订阅命中推送
-    print("⚡ 检查突发警报与专题订阅命中...", flush=True)
+    # 1. 突发警报 + 订阅命中推送（升级版：订阅命中自动附研判摘要）
+    print("⚡ 检查突发警报与专题订阅命中（自动研判摘要版）...", flush=True)
     try:
-        burst_cnt, sub_cnt = core.push_burst_and_subscription_alerts(pool_source[:30])
+        burst_cnt, sub_cnt = ver.push_burst_and_subscription_alerts_v2(pool_source[:30])
         print(f"突发警报推送：{burst_cnt} 条 | 订阅命中推送：{sub_cnt} 条", flush=True)
     except Exception as e:
         print(f"⚠️ 突发/订阅推送异常: {e}", flush=True)
@@ -177,25 +178,10 @@ def main():
     else:
         print("⚠️ 所有内参均未成功生成，跳过微信推送", flush=True)
 
-    # 4. 判断台账到期提醒
+    # 4. 判断台账到期提醒（升级版：自动生成验证建议）
     try:
-        due_rows, pending_cnt = core.get_due_ledger_summary(notified_only=True)
-        print(f"🔔 判断台账：待验证 {pending_cnt} 条，本次未提醒到期 {len(due_rows)} 条", flush=True)
-        if due_rows:
-            lines = [f"### 🔔 判断台账到期回测提醒 ({datetime.now().strftime('%Y-%m-%d')})", ""]
-            for idx, row in enumerate(due_rows[:5], 1):
-                title = str(row.get("title", ""))[:80]
-                conf = row.get("confidence", "")
-                win = row.get("time_window", "")
-                lines.append(f"{idx}. **{title}**（置信度：{conf or '未知'} | 窗口：{win or '未知'}）")
-            lines.append("")
-            lines.append(f"共 {len(due_rows)} 条判断已到期，请登录判断台账更新验证状态或延后提醒。")
-            lines.append(f"[打开判断台账]({core.SITE_URL})")
-            res2 = core.send_to_wecom("\n".join(lines))
-            print(f"📱 判断到期提醒推送结果：{res2}", flush=True)
-            for row in due_rows:
-                if row.get("id"):
-                    core.mark_ledger_notified(row["id"])
+        due_cnt, pending_cnt = ver.check_and_notify_due_ledger()
+        print(f"🔔 判断台账到期处理完成：到期 {due_cnt} 条，待验证总数 {pending_cnt} 条", flush=True)
     except Exception as e:
         print(f"⚠️ 判断台账到期检查异常: {e}", flush=True)
 
