@@ -906,4 +906,119 @@ elif nav == "📒 判断台账与回测":
         c1.metric("判断总数", total)
         c2.metric("待验证", pending)
         c3.metric("已到期待验证", len(due_list))
-        c
+        c4.metric("已验证", verified)
+        c5.metric("证伪", falsified)
+        c6.metric("准确率", f"{acc:.1f}%")
+        if due_list:
+            st.warning(f"🔔 有 {len(due_list)} 条判断已到时间窗口，请验证或点击『⏰ 延后 7 天提醒』。")
+        st.divider()
+
+        sorted_rows = sorted(ledger_data, key=lambda x: (0 if x.get("_is_overdue") else 1, x.get("_due_ts", 0)))
+        for idx, row in enumerate(sorted_rows[:50]):
+            lid = row.get("id", idx)
+            title = str(row.get("title", "无标题"))
+            status = str(row.get("status", "待验证"))
+            conf = str(row.get("confidence", ""))
+            urg = str(row.get("urgency", ""))
+            win = str(row.get("time_window", ""))
+            src = str(row.get("source", ""))
+            url = str(row.get("url", ""))
+            assess = str(row.get("assessment", ""))
+            created = str(row.get("created_at", ""))[:16].replace("T", " ")
+            remind_after = str(row.get("remind_after", ""))[:16].replace("T", " ")
+            is_overdue = row.get("_is_overdue", False)
+
+            badge_cls = "badge-high" if conf == "高" else ("badge-mid" if conf == "中" else "badge-low")
+            status_cls = "badge-src-lv4" if status == "已验证" else ("badge-high" if status == "证伪" else ("badge-mid" if status == "部分正确" else "badge-low"))
+            with st.container(border=True):
+                st.markdown(f"**{title}**")
+                badges = [
+                    f'<span class="badge {badge_cls}">置信度：{conf or "未知"}</span>',
+                    f'<span class="badge badge-low">紧迫度：{urg or "未知"}</span>',
+                    f'<span class="badge badge-low">窗口：{win or "未知"}</span>',
+                    f'<span class="badge {status_cls}">状态：{status}</span>'
+                ]
+                if is_overdue:
+                    badges.append('<span class="badge badge-high">🔔 已到期，请验证</span>')
+                if remind_after and status == "待验证":
+                    badges.append(f'<span class="badge badge-low">下次提醒：{remind_after}</span>')
+                st.markdown("".join(badges), unsafe_allow_html=True)
+                st.caption(f"来源：{src} | 创建：{created}")
+                with st.expander("查看研判全文"):
+                    st.markdown(assess)
+
+                c_a, c_b, c_c, c_d = st.columns([1, 2, 1, 1])
+                with c_a:
+                    if url:
+                        st.link_button("🔗 原文", url, use_container_width=True)
+                with c_b:
+                    if not READONLY:
+                        new_status = st.selectbox("更新验证状态", ["待验证", "已验证", "证伪", "部分正确"], index=["待验证", "已验证", "证伪", "部分正确"].index(status) if status in ["待验证", "已验证", "证伪", "部分正确"] else 0, key=f"ledger_status_{lid}")
+                    else:
+                        st.caption(f"当前状态：{status}（只读不可修改）")
+                with c_c:
+                    if not READONLY:
+                        if st.button("保存状态", key=f"ledger_save_{lid}", use_container_width=True):
+                            ok = core.update_ledger_status(lid, new_status)
+                            if ok:
+                                st.success("✅ 已更新")
+                                time.sleep(0.5)
+                                st.rerun()
+                            else:
+                                st.error("❌ 更新失败")
+                with c_d:
+                    if not READONLY and status == "待验证":
+                        if st.button("⏰ 延后7天", key=f"ledger_snooze_{lid}", use_container_width=True):
+                            ok = core.snooze_ledger(lid, 7)
+                            if ok:
+                                st.success("✅ 已延后 7 天提醒")
+                                time.sleep(0.5)
+                                st.rerun()
+                            else:
+                                st.error("❌ 延后失败")
+
+elif nav == "🏷️ 实体档案":
+    st.subheader("🏷️ 实体档案与关联追踪")
+    st.caption("输入实体名称（中英文均可），查看相关新闻、时间趋势与共现实体。")
+    default_entity = st.session_state.get("entity_query", "日本")
+    entity_query = st.text_input("实体名称", value=default_entity, placeholder="例如：日本、防卫省、Nvidia、伊朗", key="entity_query_input")
+    if st.button("🔍 查询实体档案", type="primary"):
+        st.session_state["entity_query"] = entity_query.strip()
+    q = st.session_state.get("entity_query", "").strip()
+    if not q:
+        st.info("请输入实体名称并点击查询。")
+    else:
+        q_lower = q.lower()
+        matched = []
+        for it in all_data:
+            title = str(it.get("title", "")).lower()
+            title_zh = str(it.get("title_zh", "")).lower()
+            ents = core.parse_entities(it.get("entities"))
+            ent_hit = any(q_lower in str(e.get("text", "")).lower() for e in ents)
+            if ent_hit or q_lower in title or q_lower in title_zh:
+                matched.append(it)
+        if not matched:
+            st.warning(f"暂未找到与「{q}」相关的情报。")
+        else:
+            matched_sorted = sorted(matched, key=lambda x: core.item_time(x).timestamp() if core.item_time(x) else 0, reverse=True)
+            st.success(f"与「{q}」相关的情报共 {len(matched_sorted)} 条")
+            dates = [core.item_time(it).date() for it in matched_sorted if core.item_time(it)]
+            if dates:
+                tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
+                fig = px.bar(tdf, x="date", y="数量", title=f"「{q}」热度趋势", color_discrete_sequence=["#3b82f6"])
+                fig.update_layout(height=220, margin=dict(l=0, r=0, t=30, b=0), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", font=dict(color="#334155"))
+                st.plotly_chart(fig, use_container_width=True)
+            co_entities = {}
+            for it in matched_sorted:
+                for e in core.parse_entities(it.get("entities")):
+                    txt = str(e.get("text", "")).strip()
+                    if txt and txt.lower() != q_lower:
+                        co_entities[txt] = co_entities.get(txt, 0) + 1
+            if co_entities:
+                top_co = sorted(co_entities.items(), key=lambda x: x[1], reverse=True)[:10]
+                st.markdown("**🔗 高频关联实体**")
+                tags = "".join([f'<span class="tag-entity">{name} × {cnt}</span>' for name, cnt in top_co])
+                st.markdown(tags, unsafe_allow_html=True)
+            st.divider()
+            st.markdown("**📰 相关情报列表**")
+            render_paged_results(matched_sorted, prefix=f"entity_{core.stable_key(q)}", show_similarity=False, page_key="entity_page", export_title=f"{q} 实体档案情报简报")
