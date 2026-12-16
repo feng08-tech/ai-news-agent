@@ -136,7 +136,7 @@ def main():
             if report and not report.startswith("⚠️"):
                 any_report = True
                 core.save_deep_report_to_history(report, scope)
-                short = report[:450] + ("..." if len(report) > 450 else "")
+                short = report[:350] + ("..." if len(report) > 350 else "")
                 push_parts.append(f"\n**{scope}**\n{short}")
                 print(f"✅ 内参生成成功：{scope}", flush=True)
             else:
@@ -144,14 +144,40 @@ def main():
         except Exception as e:
             print(f"❌ 范围 {scope} 生成异常: {e}", flush=True)
 
-    if any_report:
+    # 3. 自动日本专题深度内参
+    print("🇯🇵 正在生成日本专题深度内参...", flush=True)
+    try:
+        jp_items = [it for it in pool_source if it.get("region_tag") == "日本" or it.get("topic_tag") == "日本动态"]
+        if len(jp_items) < 5:
+            jp_fresh = core.fetch_japan_comprehensive()
+            seen = {str(x.get("url") or x.get("title")) for x in jp_items}
+            for x in jp_fresh:
+                k = str(x.get("url") or x.get("title"))
+                if k not in seen:
+                    jp_items.append(x)
+                    seen.add(k)
+        if jp_items:
+            jp_report = core.generate_japan_report(jp_items[:25])
+            if jp_report and not jp_report.startswith("⚠️"):
+                core.save_deep_report_to_history(jp_report, "🇯🇵 日本全动态")
+                jp_short = jp_report[:320] + ("..." if len(jp_report) > 320 else "")
+                push_parts.append(f"\n**🇯🇵 日本专题深度内参**\n{jp_short}")
+                print(f"✅ 日本专题内参生成成功，共参考 {len(jp_items[:25])} 条", flush=True)
+            else:
+                print("⚠️ 日本专题内参生成失败", flush=True)
+        else:
+            print("⚠️ 暂无可用于生成日本专题内参的情报", flush=True)
+    except Exception as e:
+        print(f"❌ 日本专题内参异常: {e}", flush=True)
+
+    if any_report or len(push_parts) > 1:
         push_parts.append(f"\n[打开情报指挥中心查看完整版]({core.SITE_URL})")
         res = core.send_to_wecom("\n".join(push_parts))
-        print(f"📱 每日内参微信推送结果：{res}", flush=True)
+        print(f"📱 每日内参+日本专题微信推送结果：{res}", flush=True)
     else:
-        print("⚠️ 三份内参均未成功生成，跳过微信推送", flush=True)
+        print("⚠️ 所有内参均未成功生成，跳过微信推送", flush=True)
 
-    # 3. 判断台账到期提醒
+    # 4. 判断台账到期提醒
     try:
         due_rows, pending_cnt = core.get_due_ledger_summary(notified_only=True)
         print(f"🔔 判断台账：待验证 {pending_cnt} 条，本次未提醒到期 {len(due_rows)} 条", flush=True)
