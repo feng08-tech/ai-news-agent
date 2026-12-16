@@ -239,7 +239,10 @@ def render_formal_report_actions(items, title, report_text="", key_suffix=""):
     """正式 HTML 简报：下载 + 预览/打印。"""
     if not items:
         return
-    html_bytes = core.make_formal_html_report(title, items[:30], report_text or "")
+
+    html_content = core.make_formal_html_report(title, items[:30], report_text or "")
+    html_bytes = html_content.encode("utf-8")
+
     c1, c2 = st.columns(2)
     with c1:
         st.download_button(
@@ -252,10 +255,19 @@ def render_formal_report_actions(items, title, report_text="", key_suffix=""):
         )
     with c2:
         preview_key = f"html_preview_{core.stable_key(title)}_{key_suffix}"
-        if st.button("👁️ 预览正式 HTML 简报", key=f"btn_html_preview_{core.stable_key(title)}_{key_suffix}", use_container_width=True):
-            st.session_state[preview_key] = html_bytes
+        if st.button(
+            "👁️ 预览正式 HTML 简报",
+            key=f"btn_html_preview_{core.stable_key(title)}_{key_suffix}",
+            use_container_width=True
+        ):
+            st.session_state[preview_key] = html_content
+
         if preview_key in st.session_state:
-            if st.button("🗑️ 关闭预览", key=f"btn_html_close_{core.stable_key(title)}_{key_suffix}", use_container_width=True):
+            if st.button(
+                "🗑️ 关闭预览",
+                key=f"btn_html_close_{core.stable_key(title)}_{key_suffix}",
+                use_container_width=True
+            ):
                 st.session_state.pop(preview_key, None)
                 st.rerun()
 
@@ -263,7 +275,10 @@ def render_formal_report_actions(items, title, report_text="", key_suffix=""):
     if preview_key in st.session_state:
         with st.container(border=True):
             st.caption("正式 HTML 简报预览（可滚动；如需 PDF，请下载后用浏览器打开并点击“打印 / 另存为 PDF”）：")
-            components.html(st.session_state[preview_key].decode("utf-8"), height=720, scrolling=True)
+            content = st.session_state[preview_key]
+            if isinstance(content, bytes):
+                content = content.decode("utf-8", errors="ignore")
+            components.html(content, height=720, scrolling=True)
 
 def render_news_item(item, prefix="item", show_similarity=False, allow_push=True, zh_title=None):
     raw_title = str(item.get("title", "无标题")).replace("\n", " ").strip()
@@ -398,7 +413,6 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
 
     st.caption(f"筛选后共 {total} 条 | 当前第 {page}/{max_page} 页 | 每页 {page_size} 条")
 
-    # 导航与导出
     c1, c2, c3, c4 = st.columns([1, 1, 1, 1])
     with c1:
         if st.button("⬅️ 上一页", key=f"prev_{page_key}", use_container_width=True):
