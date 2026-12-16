@@ -13,7 +13,7 @@ from jobs import intel_core as core
 
 st.set_page_config(page_title="全球政军情报指挥中心", page_icon="🌍", layout="wide")
 
-# ================= 注入 Streamlit Secrets 到环境变量 =================
+# ================= 注入 Streamlit Secrets =================
 try:
     for k in ["SUPABASE_URL", "SUPABASE_KEY", "WECOM_WEBHOOK", "DEEPSEEK_API_KEY", "SITE_URL"]:
         if k in st.secrets:
@@ -280,6 +280,22 @@ def render_formal_report_actions(items, title, report_text="", key_suffix=""):
                 content = content.decode("utf-8", errors="ignore")
             components.html(content, height=720, scrolling=True)
 
+def render_excel_export_button(title, items, report_text="", ledger_rows=None, key_suffix=""):
+    if not items and not ledger_rows:
+        return
+    try:
+        excel_bytes = core.make_excel_bytes(title, items or [], report_text or "", ledger_rows=ledger_rows)
+        st.download_button(
+            "📊 导出 Excel 简报（多表）",
+            data=excel_bytes,
+            file_name=f"excel_report_{core.stable_key(title)}_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+            key=f"dl_excel_{core.stable_key(title)}_{key_suffix}"
+        )
+    except Exception as e:
+        st.warning(f"Excel 导出失败: {e}")
+
 def render_news_item(item, prefix="item", show_similarity=False, allow_push=True, zh_title=None):
     raw_title = str(item.get("title", "无标题")).replace("\n", " ").strip()
     if zh_title is None:
@@ -413,16 +429,22 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
 
     st.caption(f"筛选后共 {total} 条 | 当前第 {page}/{max_page} 页 | 每页 {page_size} 条")
 
-    c1, c2, c3, c4 = st.columns([1, 1, 1, 1])
-    with c1:
+    # 分页导航
+    nav_c1, nav_c2, nav_c3 = st.columns([1, 2, 1])
+    with nav_c1:
         if st.button("⬅️ 上一页", key=f"prev_{page_key}", use_container_width=True):
             st.session_state[page_key] = max(1, page - 1)
             st.rerun()
-    with c4:
+    with nav_c3:
         if st.button("下一页 ➡️", key=f"next_{page_key}", use_container_width=True):
             st.session_state[page_key] = min(max_page, page + 1)
             st.rerun()
-    with c2:
+    with nav_c2:
+        st.caption(f"第 {page} / {max_page} 页")
+
+    # 导出按钮区
+    d1, d2, d3 = st.columns(3)
+    with d1:
         brief_md = core.make_brief_markdown(export_title, filtered[:30])
         st.download_button(
             "📥 导出 Markdown 简报",
@@ -432,7 +454,7 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
             use_container_width=True,
             key=f"dl_md_{page_key}"
         )
-    with c3:
+    with d2:
         docx_bytes = core.make_docx_bytes(export_title, filtered[:30])
         st.download_button(
             "📄 导出 Word 简报",
@@ -442,6 +464,8 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
             use_container_width=True,
             key=f"dl_docx_{page_key}"
         )
+    with d3:
+        render_excel_export_button(export_title, filtered[:100], "", key_suffix=page_key)
 
     render_formal_report_actions(filtered[:30], export_title, "", key_suffix=page_key)
 
@@ -463,7 +487,7 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
 st.markdown("""
 <div>
   <div class="hero-title">🌍 全球政军情报指挥中心</div>
-  <div class="hero-sub">原文证据链 · 中文标题缓存 · 日本六板块 · 多源交叉验证 · 智能研判 · 判断台账回测 · 订阅推送 · 正式 HTML/Word 简报</div>
+  <div class="hero-sub">原文证据链 · 中文标题缓存 · 日本六板块 · 多源交叉验证 · 智能研判 · 判断台账回测 · 订阅推送 · Excel/Word/HTML 简报</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -614,6 +638,10 @@ if nav == "📊 情报大屏":
 
         current_report = st.session_state.get("deep_report") or (internals[0].get("summary") if internals else "")
         if current_report:
+            render_excel_export_button(
+                "全球军政与国内政经深度内参", filtered_all[:100], current_report,
+                ledger_rows=core.fetch_ledger(100), key_suffix="daily_brief_excel"
+            )
             render_formal_report_actions(filtered_all[:30], "全球军政与国内政经深度内参", current_report, key_suffix="daily_brief")
 
         if st.session_state.get("deep_report"):
@@ -685,12 +713,26 @@ elif nav == "🇯🇵 日本全动态":
                 else:
                     st.info("库内暂无日本情报，请先抓取。")
 
-    if st.session_state.get("jp_report"):
+    # 自动日本专题内参：从历史归档取最新一条，或会话中的最新生成
+    auto_jp_report = None
+    auto_jp_time = ""
+    for item in internals:
+        if "日本" in str(item.get("topic", "")):
+            auto_jp_report = str(item.get("summary", ""))
+            auto_jp_time = str(item.get("time", ""))
+            break
+    if not auto_jp_report and st.session_state.get("jp_report"):
+        auto_jp_report = st.session_state["jp_report"]
+
+    if st.session_state.get("jp_report") or auto_jp_report:
+        report_to_show = st.session_state.get("jp_report") or auto_jp_report
         with st.container(border=True):
             st.markdown("### 📄 日本专题深度内参")
-            st.markdown(st.session_state["jp_report"])
-            render_confidence_badges(st.session_state["jp_report"])
-            if not READONLY:
+            if auto_jp_time and not st.session_state.get("jp_report"):
+                st.caption(f"来自后台自动生成归档：{auto_jp_time}")
+            st.markdown(report_to_show)
+            render_confidence_badges(report_to_show)
+            if not READONLY and st.session_state.get("jp_report"):
                 if st.button("📌 保存日本专题内参到历史库", key="btn_jp_save_report", use_container_width=True):
                     res = core.save_deep_report_to_history(st.session_state["jp_report"], "🇯🇵 日本全动态")
                     if res == "success":
@@ -699,7 +741,8 @@ elif nav == "🇯🇵 日本全动态":
                         st.rerun()
                     else:
                         st.error(f"❌ 保存失败: {res}")
-            render_formal_report_actions(jp_db_items[:30] if jp_db_items else [], "日本全动态专题深度内参", st.session_state["jp_report"], key_suffix="jp_report")
+            render_excel_export_button("日本全动态专题深度内参", jp_db_items[:100], report_to_show, key_suffix="jp_report_excel")
+            render_formal_report_actions(jp_db_items[:30] if jp_db_items else [], "日本全动态专题深度内参", report_to_show, key_suffix="jp_report")
 
     st.divider()
     if jp_db_items:
@@ -906,49 +949,57 @@ elif nav == "🛰️ AI 语义检索":
         st.info("请输入检索词并点击开始搜索。")
 
 elif nav == "💬 AI 情报参谋":
-    st.subheader("💬 AI 情报参谋 (RAG)")
-    st.write("直接向我提问，我会基于你数据库里的最新情报为您分析推演。")
+    st.subheader("💬 AI 情报参谋（带引用来源的 RAG）")
+    st.write("直接向我提问，我会基于数据库情报回答，并给出 `[1][2]` 引用来源。")
+
     if "messages" not in st.session_state:
         st.session_state.messages = []
+
+    QUICK_PROMPTS = [
+        "今日全球核心风险是什么？",
+        "日本最新政军经动态",
+        "国内最新政策与经济重点",
+        "全球 AI 算力与半导体动态",
+    ]
+    st.markdown("**⚡ 快捷提问：**")
+    q_cols = st.columns(len(QUICK_PROMPTS))
+    for qi, q_text in enumerate(QUICK_PROMPTS):
+        with q_cols[qi]:
+            if st.button(q_text, key=f"quick_q_{qi}", use_container_width=True):
+                st.session_state["assistant_prompt_to_run"] = q_text
+
     for msg in st.session_state.messages:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
-    if prompt := st.chat_input("例如：最近国内有哪些重要政策和经济动向？"):
+            if msg.get("citations"):
+                with st.expander("📎 引用来源"):
+                    for c in msg["citations"]:
+                        st.markdown(f"**[{c['idx']}] {c['title']}**  \n{c['source']} | {c['time']}  \n[原文链接]({c['url']})")
+
+    prompt = st.chat_input("例如：最近国内有哪些重要政策和经济动向？")
+    if not prompt:
+        prompt = st.session_state.pop("assistant_prompt_to_run", None)
+
+    if prompt:
         st.session_state.messages.append({"role": "user", "content": prompt})
         with st.chat_message("user"):
             st.markdown(prompt)
         with st.chat_message("assistant"):
-            with st.spinner("正在检索情报库并生成研判..."):
-                model = core.get_embedding_model()
-                context = ""
-                if model and core.BASE_URL:
-                    try:
-                        embedding = list(model.embed([prompt]))[0].tolist()
-                        r = core.SESSION.post(f"{core.BASE_URL}/rpc/match_news", headers=core.HEADERS, json={"query_embedding": embedding, "match_threshold": 0.12, "match_count": 5}, timeout=12)
-                        if r.status_code == 200 and r.json():
-                            for item in r.json():
-                                context += f"标题：{item.get('title_zh') or item['title']}\n摘要：{item.get('summary', '无')}\n来源：{item['source']}\n时间：{item['published_at']}\n---\n"
-                    except Exception:
-                        pass
-                if not context:
-                    response_text = "抱歉，情报库中暂未检索到相关信息，建议先抓取最新数据。"
-                    st.markdown(response_text)
-                else:
-                    try:
-                        client = core.get_ai_client()
-                        sys_prompt = "你是一名资深政经与军政情报分析师。请严格基于提供的参考情报回答用户问题。如果参考情报中无相关信息，请直接说明。"
-                        user_prompt = f"用户问题：{prompt}\n\n参考资料：\n{context}\n\n请给出专业的分析研判："
-                        stream = client.chat.completions.create(model=core.get_model_name(), messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}], stream=True, temperature=0.3)
-                        def gen():
-                            for chunk in stream:
-                                if chunk.choices[0].delta.content:
-                                    yield chunk.choices[0].delta.content
-                        response_text = st.write_stream(gen())
-                        render_confidence_badges(response_text)
-                    except Exception as e:
-                        response_text = f"生成失败: {e}"
-                        st.markdown(response_text)
-        st.session_state.messages.append({"role": "assistant", "content": response_text})
+            with st.spinner("正在混合检索并生成带引用的研判..."):
+                result = core.rag_answer(prompt, st.session_state.messages[:-1])
+                answer_text = result.get("answer", "未获得回答。")
+                citations = result.get("citations", [])
+                st.markdown(answer_text)
+                render_confidence_badges(answer_text)
+                if citations:
+                    with st.expander("📎 引用来源（点击可打开原文）"):
+                        for c in citations:
+                            st.markdown(f"**[{c['idx']}] {c['title']}**  \n{c['source']} | {c['time']}  \n[原文链接]({c['url']})")
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": answer_text,
+                "citations": citations
+            })
 
 elif nav == "📒 判断台账与回测":
     st.subheader("📒 判断台账与研判回测")
@@ -1004,8 +1055,13 @@ elif nav == "📒 判断台账与回测":
         c6.metric("准确率", f"{acc:.1f}%")
         if due_list:
             st.warning(f"🔔 有 {len(due_list)} 条判断已到时间窗口，请验证或点击『⏰ 延后 7 天提醒』。")
-        st.divider()
 
+        # 台账 Excel 导出
+        excel_cols = st.columns([1])
+        with excel_cols[0]:
+            render_excel_export_button("判断台账与回测", [], "", ledger_rows=ledger_data, key_suffix="ledger_excel")
+
+        st.divider()
         sorted_rows = sorted(ledger_data, key=lambda x: (0 if x.get("_is_overdue") else 1, x.get("_due_ts", 0)))
         for idx, row in enumerate(sorted_rows[:50]):
             lid = row.get("id", idx)
