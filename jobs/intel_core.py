@@ -1,4 +1,12 @@
-import os, re, io, json, math, time, hashlib, urllib.parse
+import os
+import re
+import io
+import json
+import math
+import time
+import html
+import hashlib
+import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from collections import Counter
@@ -40,11 +48,12 @@ def stable_key(text):
     return hashlib.md5(str(text).encode("utf-8")).hexdigest()[:12]
 
 NOISE_WORDS = [
-    "football","nfl","nba","mlb","nhl","army navy game","army-navy","army navy",
-    "army beats navy","navy beats army","ncaa","espn","cbs sports","olympic",
-    "soccer","basketball","baseball","hockey","tennis","golf",
-    "橄榄球","足球","篮球","网球","高尔夫","棒球","冰球","排球","乒乓","羽毛",
-    "奥运","金牌","夺冠","季后赛","总决赛","娱乐","明星","综艺"
+    "football", "nfl", "nba", "mlb", "nhl", "army navy game", "army-navy",
+    "army navy", "army beats navy", "navy beats army", "ncaa", "espn",
+    "cbs sports", "olympic", "soccer", "basketball", "baseball", "hockey",
+    "tennis", "golf", "橄榄球", "足球", "篮球", "网球", "高尔夫", "棒球",
+    "冰球", "排球", "乒乓", "羽毛", "奥运", "金牌", "夺冠", "季后赛",
+    "总决赛", "娱乐", "明星", "综艺"
 ]
 
 def is_noise_title(title):
@@ -76,9 +85,9 @@ def parse_time(val):
     except Exception:
         return None
 
-OFFICIAL_KEYS = ["gov","mil","mod","whitehouse","un.org","nato","defense.gov","mfa","新华社","新华网","人民网","央视","国防部","外交部","国务院","中国政府网"]
-WIRE_KEYS = ["reuters","apnews","afp","bloomberg","xinhua","路透","美联社","法新社","彭博"]
-MAINSTREAM_KEYS = ["nytimes","wsj","bbc","cnn","theguardian","economist","ft.com","usni","defensenews","cnbc","aljazeera","环球","观察者","财新","澎湃","上观","第一财经","纽约时报","华尔街日报","经济学人","金融时报"]
+OFFICIAL_KEYS = ["gov", "mil", "mod", "whitehouse", "un.org", "nato", "defense.gov", "mfa", "新华社", "新华网", "人民网", "央视", "国防部", "外交部", "国务院", "中国政府网"]
+WIRE_KEYS = ["reuters", "apnews", "afp", "bloomberg", "xinhua", "路透", "美联社", "法新社", "彭博"]
+MAINSTREAM_KEYS = ["nytimes", "wsj", "bbc", "cnn", "theguardian", "economist", "ft.com", "usni", "defensenews", "cnbc", "aljazeera", "环球", "观察者", "财新", "澎湃", "上观", "第一财经", "纽约时报", "华尔街日报", "经济学人", "金融时报"]
 
 SOURCE_ZH_MAP = {
     "Google News": "谷歌新闻",
@@ -170,6 +179,71 @@ def fetch_ledger(limit=100):
     except Exception:
         pass
     return []
+
+def fetch_subscriptions():
+    if not BASE_URL:
+        return []
+    try:
+        r = SESSION.get(f"{BASE_URL}/subscriptions?select=*&order=created_at.desc&limit=100", headers=HEADERS, timeout=10)
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return []
+
+def save_subscription(name, keywords="", topic_tags="", region_tags="", min_level_rank=1, push_enabled=True, enabled=True):
+    if not BASE_URL:
+        return False
+    payload = {
+        "name": str(name).strip(),
+        "keywords": str(keywords).strip(),
+        "topic_tags": str(topic_tags).strip(),
+        "region_tags": str(region_tags).strip(),
+        "min_level_rank": int(min_level_rank),
+        "push_enabled": bool(push_enabled),
+        "enabled": bool(enabled),
+        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M")
+    }
+    try:
+        r = SESSION.post(f"{BASE_URL}/subscriptions", headers=HEADERS, json=payload, timeout=10)
+        return r.status_code in [200, 201]
+    except Exception:
+        return False
+
+def delete_subscription(sub_id):
+    if not BASE_URL:
+        return False
+    try:
+        r = SESSION.delete(f"{BASE_URL}/subscriptions?id=eq.{sub_id}", headers=HEADERS, timeout=10)
+        return r.status_code in [200, 204]
+    except Exception:
+        return False
+
+def was_pushed(item_key):
+    if not BASE_URL:
+        return False
+    try:
+        r = SESSION.get(f"{BASE_URL}/push_logs?item_key=eq.{urllib.parse.quote(str(item_key))}", headers=HEADERS, timeout=8)
+        if r.status_code == 200 and r.json():
+            return True
+    except Exception:
+        pass
+    return False
+
+def log_push(item_key, title, push_type):
+    if not BASE_URL:
+        return
+    payload = {
+        "item_key": str(item_key),
+        "title": str(title)[:300],
+        "push_type": str(push_type)
+    }
+    try:
+        h = HEADERS.copy()
+        h["Prefer"] = "resolution=merge-duplicates"
+        SESSION.post(f"{BASE_URL}/push_logs", headers=h, json=payload, timeout=10)
+    except Exception:
+        pass
 
 def get_gh_status():
     try:
@@ -328,8 +402,6 @@ def item_time(item):
 
 def infer_tags(title, is_cn=True):
     text = str(title).lower()
-
-    # 优先识别中国官方外交/高层活动，避免误归为“其他/中东”
     cn_diplomacy_keys = [
         "外交部", "例行记者会", "发言人", "赵乐际", "王毅", "习近平", "李强", "韩正", "丁薛祥",
         "正式友好访问", "友好访问", "驻华大使", "会见", "会谈", "中联部", "国台办", "国防部",
@@ -423,16 +495,16 @@ def is_domestic_only_item(it):
     src = str(it.get("source", ""))
     text = f"{title} {src}".lower()
     foreign_markers = [
-        "美国","白宫","特朗普","拜登","俄罗斯","普京","乌克兰","北约","欧盟","欧洲",
-        "中东","伊朗","以色列","加沙","红海","叙利亚","沙特","土耳其",
-        "日本","东京","韩国","朝鲜","印度","台海","台湾","南海","菲律宾","东盟","印太",
-        "全球","国际","世界","联合国","制裁","峰会","大选","五角大楼",
-        "united states","u.s.","usa","trump","white house","biden",
-        "russia","putin","ukraine","nato","eu","europe",
-        "middle east","iran","israel","gaza","red sea",
-        "japan","tokyo","korea","india","taiwan","south china sea","indo-pacific",
-        "global","world","united nations","sanction","tariff","oil","opec",
-        "semiconductor","ai chips","nvidia","pentagon","defense","military"
+        "美国", "白宫", "特朗普", "拜登", "俄罗斯", "普京", "乌克兰", "北约", "欧盟", "欧洲",
+        "中东", "伊朗", "以色列", "加沙", "红海", "叙利亚", "沙特", "土耳其",
+        "日本", "东京", "韩国", "朝鲜", "印度", "台海", "台湾", "南海", "菲律宾", "东盟", "印太",
+        "全球", "国际", "世界", "联合国", "制裁", "峰会", "大选", "五角大楼",
+        "united states", "u.s.", "usa", "trump", "white house", "biden",
+        "russia", "putin", "ukraine", "nato", "eu", "europe",
+        "middle east", "iran", "israel", "gaza", "red sea",
+        "japan", "tokyo", "korea", "india", "taiwan", "south china sea", "indo-pacific",
+        "global", "world", "united nations", "sanction", "tariff", "oil", "opec",
+        "semiconductor", "ai chips", "nvidia", "pentagon", "defense", "military"
     ]
     has_cjk = bool(re.search(r"[\u4e00-\u9fff]", title))
     has_foreign = any(m in text for m in foreign_markers)
@@ -787,6 +859,69 @@ def get_due_ledger_summary(notified_only=False):
             due.append(r)
     return due, pending_cnt
 
+def classify_push_level(item):
+    text = f"{item.get('title', '')} {item.get('title_zh', '')} {item.get('summary', '')}".lower()
+    source = item.get("source", "")
+    lvl = get_source_level(item.get("title", ""), source)
+    burst_kw = ["袭击", "导弹", "战争", "开战", "制裁", "军演", "突发", "政变", "爆炸", "空袭", "核", "attack", "strike", "war", "sanction", "missile", "coup", "explosion", "airstrike", "nuclear"]
+    if any(k in text for k in burst_kw) and lvl["rank"] >= 2:
+        return "burst"
+    return "normal"
+
+def item_matches_subscription(item, sub):
+    if not sub.get("enabled", True):
+        return False
+    if not sub.get("push_enabled", True):
+        return False
+    lvl = get_source_level(item.get("title", ""), item.get("source", ""))
+    if lvl["rank"] < int(sub.get("min_level_rank", 1) or 1):
+        return False
+    topic = str(item.get("topic_tag", "")).strip()
+    region = str(item.get("region_tag", "")).strip()
+    sub_topics = [x.strip() for x in str(sub.get("topic_tags", "")).split(",") if x.strip()]
+    sub_regions = [x.strip() for x in str(sub.get("region_tags", "")).split(",") if x.strip()]
+    if sub_topics and topic not in sub_topics:
+        return False
+    if sub_regions and region not in sub_regions:
+        return False
+    kws = [x.strip().lower() for x in str(sub.get("keywords", "")).split(",") if x.strip()]
+    if kws:
+        hay = f"{item.get('title', '')} {item.get('title_zh', '')} {item.get('content', '')} {item.get('summary', '')}".lower()
+        if not any(k in hay for k in kws):
+            return False
+    return True
+
+def push_burst_and_subscription_alerts(items):
+    subs = fetch_subscriptions()
+    burst_sent = 0
+    sub_sent = 0
+    for it in items:
+        key = stable_key(f"{it.get('title', '')}|{it.get('url', '')}")
+        if was_pushed(key):
+            continue
+        title_zh = it.get("title_zh") or it.get("title", "")
+        raw_title = it.get("title", "")
+        url = it.get("url", "")
+        level = classify_push_level(it)
+        matched_subs = [s.get("name", "") for s in subs if item_matches_subscription(it, s)]
+        if level == "burst":
+            res = send_to_wecom(
+                f"### ⚡ 突发情报警报\n> **中文：** {title_zh}\n> **原文：** {raw_title[:160]}\n> **来源：** {it.get('source', '未知')}\n\n[点击查看原文]({url})"
+            )
+            if res == "success":
+                log_push(key, title_zh, "burst")
+                burst_sent += 1
+            continue
+        if matched_subs:
+            sub_names = "、".join(matched_subs[:3])
+            res = send_to_wecom(
+                f"### 📨 订阅命中：{sub_names}\n> **中文：** {title_zh}\n> **原文：** {raw_title[:160]}\n> **主题：** {it.get('topic_tag', '')}/{it.get('region_tag', '')}\n\n[点击查看原文]({url})"
+            )
+            if res == "success":
+                log_push(key, title_zh, f"sub:{sub_names}")
+                sub_sent += 1
+    return burst_sent, sub_sent
+
 def hybrid_search(query):
     if not BASE_URL:
         return [], "未配置 Supabase"
@@ -1002,6 +1137,102 @@ def build_entity_graph(items):
         title=dict(text="🕸️ 高频实体共现关系图谱", font=dict(color="#1e293b", size=16))
     )
     return fig
+
+def make_formal_html_report(title, items, report_text="", author="首席分析师团队"):
+    now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    level_counter = Counter()
+    entity_counter = Counter()
+    for it in items[:30]:
+        lvl = get_source_level(it.get("title", ""), it.get("source", ""))["label"]
+        level_counter[lvl] += 1
+        for e in parse_entities(it.get("entities")):
+            if e.get("label") in ["LOC", "ORG", "PERSON", "GPE"]:
+                entity_counter[e.get("text", "")] += 1
+
+    level_rows = "".join([f"<tr><td>{html.escape(str(k))}</td><td>{v}</td></tr>" for k, v in level_counter.most_common()])
+    ent_rows = "".join([f"<tr><td>{html.escape(str(k))}</td><td>{v}</td></tr>" for k, v in entity_counter.most_common(10)])
+
+    evidence_rows = []
+    for idx, it in enumerate(items[:30], 1):
+        t_zh = it.get("title_zh") or it.get("title", "无标题")
+        t_raw = it.get("title", "")
+        src = it.get("source", "未知")
+        lvl = get_source_level(t_raw, src)
+        pub = str(it.get("published_at") or it.get("seendate") or "")[:16]
+        url = it.get("url", "")
+        summary = it.get("summary", "")
+        raw_note = f"<div class='muted'>原文：{html.escape(str(t_raw))}</div>" if t_zh != t_raw else ""
+        evidence_rows.append(f"""
+        <tr>
+          <td>{idx}</td>
+          <td>{html.escape(pub)}</td>
+          <td><span class="lvl">{html.escape(lvl['label'])}</span></td>
+          <td>{html.escape(str(src))}<div class="muted">{html.escape(str(lvl['media']))}</div></td>
+          <td><strong>{html.escape(str(t_zh))}</strong>{raw_note}{('<div class="summary">洞察：' + html.escape(str(summary)) + '</div>') if summary else ''}</td>
+          <td>{('<a href="' + html.escape(str(url)) + '">链接</a>') if url else '-'}</td>
+        </tr>""")
+    report_html = "".join([f"<p>{html.escape(line)}</p>" for line in str(report_text or "（未生成长篇内参，以下为情报证据链。）").split("\n") if line.strip()])
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>{html.escape(title)}</title>
+<style>
+  @page {{ size: A4; margin: 18mm 14mm; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; color: #0f172a; background: #fff; line-height: 1.6; }}
+  .cover {{ border-bottom: 3px solid #1e3a8a; padding-bottom: 16px; margin-bottom: 24px; }}
+  .secret {{ display:inline-block; background:#fee2e2; color:#991b1b; border:1px solid #fca5a5; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:700; }}
+  h1 {{ font-size: 24px; color:#1e3a8a; margin: 12px 0 6px; }}
+  h2 {{ font-size: 17px; color:#1e40af; border-left: 4px solid #3b82f6; padding-left: 8px; margin-top: 24px; }}
+  .meta {{ color:#475569; font-size: 13px; }}
+  .muted {{ color:#64748b; font-size: 12px; }}
+  .summary {{ color:#1e3a8a; background:#eff6ff; border:1px solid #bfdbfe; padding:6px 8px; border-radius:6px; font-size:12px; margin-top:4px; }}
+  table {{ width:100%; border-collapse: collapse; margin: 10px 0 18px; font-size: 12px; }}
+  th, td {{ border:1px solid #cbd5e1; padding:6px 8px; text-align:left; vertical-align:top; }}
+  th {{ background:#e2e8f0; color:#1e293b; }}
+  .lvl {{ background:#e0f2fe; color:#075985; padding:1px 6px; border-radius:10px; font-size:11px; }}
+  .toc {{ background:#f8fafc; border:1px solid #e2e8f0; padding:10px 14px; border-radius:8px; }}
+  @media print {{ .no-print {{ display:none; }} }}
+</style>
+</head>
+<body>
+  <div class="no-print" style="margin-bottom:12px;">
+    <button onclick="window.print()" style="padding:8px 14px; background:#2563eb; color:#fff; border:none; border-radius:6px; cursor:pointer; font-weight:600;">🖨️ 打印 / 另存为 PDF</button>
+  </div>
+  <div class="cover">
+    <span class="secret">密级：内部研判 / 仅限决策层</span>
+    <h1>{html.escape(title)}</h1>
+    <div class="meta">生成时间：{now} &nbsp;|&nbsp; 编制：{html.escape(author)} &nbsp;|&nbsp; 情报条目数：{len(items)}</div>
+  </div>
+
+  <div class="toc">
+    <strong>目录：</strong>
+    <div>一、核心研判摘要</div>
+    <div>二、统计摘要（信源等级分布 / 高频实体 Top 10）</div>
+    <div>三、情报条目与证据链</div>
+    <div>四、来源附录</div>
+  </div>
+
+  <h2>一、核心研判摘要</h2>
+  {report_html}
+
+  <h2>二、统计摘要</h2>
+  <h3>信源等级分布</h3>
+  <table><thead><tr><th>信源等级</th><th>数量</th></tr></thead><tbody>{level_rows or '<tr><td colspan="2">无</td></tr>'}</tbody></table>
+  <h3>高频实体 Top 10</h3>
+  <table><thead><tr><th>实体</th><th>出现次数</th></tr></thead><tbody>{ent_rows or '<tr><td colspan="2">无</td></tr>'}</tbody></table>
+
+  <h2>三、情报条目与证据链</h2>
+  <table>
+    <thead><tr><th>#</th><th>时间</th><th>等级</th><th>来源</th><th>中文标题与洞察</th><th>原文</th></tr></thead>
+    <tbody>{''.join(evidence_rows) or '<tr><td colspan="6">暂无情报条目</td></tr>'}</tbody>
+  </table>
+
+  <h2>四、来源附录</h2>
+  <p>本简报基于情报库与实时信源自动汇总，AI 研判结论需结合原文链接人工复核。建议定期轮换 Supabase / DeepSeek / Webhook 密钥。</p>
+</body>
+</html>"""
 
 def make_brief_markdown(title, items, report_text=""):
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
