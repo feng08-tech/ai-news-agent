@@ -10,6 +10,7 @@ import streamlit as st
 import plotly.express as px
 import streamlit.components.v1 as components
 from jobs import intel_core as core
+from jobs import verification as ver
 
 st.set_page_config(page_title="全球政军情报指挥中心", page_icon="🌍", layout="wide")
 
@@ -54,6 +55,10 @@ st.markdown("""
     .tag-entity {
         background: #e2e8f0; color: #475569; padding: 2px 8px; border-radius: 12px;
         font-size: 0.78em; margin-right: 5px; display: inline-block; margin-top: 5px;
+    }
+    .hint-box {
+        background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534;
+        padding: 8px 10px; border-radius: 8px; font-size: 0.9em; margin-top: 6px;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -429,7 +434,6 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
 
     st.caption(f"筛选后共 {total} 条 | 当前第 {page}/{max_page} 页 | 每页 {page_size} 条")
 
-    # 分页导航
     nav_c1, nav_c2, nav_c3 = st.columns([1, 2, 1])
     with nav_c1:
         if st.button("⬅️ 上一页", key=f"prev_{page_key}", use_container_width=True):
@@ -442,7 +446,6 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
     with nav_c2:
         st.caption(f"第 {page} / {max_page} 页")
 
-    # 导出按钮区
     d1, d2, d3 = st.columns(3)
     with d1:
         brief_md = core.make_brief_markdown(export_title, filtered[:30])
@@ -487,7 +490,7 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
 st.markdown("""
 <div>
   <div class="hero-title">🌍 全球政军情报指挥中心</div>
-  <div class="hero-sub">原文证据链 · 中文标题缓存 · 日本六板块 · 多源交叉验证 · 智能研判 · 判断台账回测 · 订阅推送 · Excel/Word/HTML 简报</div>
+  <div class="hero-sub">原文证据链 · 中文标题缓存 · 日本六板块 · 多源交叉验证 · 智能研判 · 自动验证建议 · 订阅模板 · Excel/Word/HTML 简报</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -713,7 +716,6 @@ elif nav == "🇯🇵 日本全动态":
                 else:
                     st.info("库内暂无日本情报，请先抓取。")
 
-    # 自动日本专题内参：从历史归档取最新一条，或会话中的最新生成
     auto_jp_report = None
     auto_jp_time = ""
     for item in internals:
@@ -1056,10 +1058,7 @@ elif nav == "📒 判断台账与回测":
         if due_list:
             st.warning(f"🔔 有 {len(due_list)} 条判断已到时间窗口，请验证或点击『⏰ 延后 7 天提醒』。")
 
-        # 台账 Excel 导出
-        excel_cols = st.columns([1])
-        with excel_cols[0]:
-            render_excel_export_button("判断台账与回测", [], "", ledger_rows=ledger_data, key_suffix="ledger_excel")
+        render_excel_export_button("判断台账与回测", [], "", ledger_rows=ledger_data, key_suffix="ledger_excel")
 
         st.divider()
         sorted_rows = sorted(ledger_data, key=lambda x: (0 if x.get("_is_overdue") else 1, x.get("_due_ts", 0)))
@@ -1073,6 +1072,7 @@ elif nav == "📒 判断台账与回测":
             src = str(row.get("source", ""))
             url = str(row.get("url", ""))
             assess = str(row.get("assessment", ""))
+            hint = str(row.get("verification_hint") or "")
             created = str(row.get("created_at", ""))[:16].replace("T", " ")
             remind_after = str(row.get("remind_after", ""))[:16].replace("T", " ")
             is_overdue = row.get("_is_overdue", False)
@@ -1096,7 +1096,12 @@ elif nav == "📒 判断台账与回测":
                 with st.expander("查看研判全文"):
                     st.markdown(assess)
 
-                c_a, c_b, c_c, c_d = st.columns([1, 2, 1, 1])
+                if hint:
+                    st.markdown(f'<div class="hint-box">🧪 <b>自动验证建议：</b>{hint}</div>', unsafe_allow_html=True)
+                elif is_overdue:
+                    st.caption("暂无自动验证建议，可点击下方『🧪 生成验证建议』。")
+
+                c_a, c_b, c_c, c_d, c_e = st.columns([1, 2, 1, 1, 1])
                 with c_a:
                     if url:
                         st.link_button("🔗 原文", url, use_container_width=True)
@@ -1125,6 +1130,17 @@ elif nav == "📒 判断台账与回测":
                                 st.rerun()
                             else:
                                 st.error("❌ 延后失败")
+                with c_e:
+                    if not READONLY:
+                        if st.button("🧪 生成验证建议", key=f"ledger_hint_{lid}", use_container_width=True):
+                            if consume_llm():
+                                with st.spinner("正在结合最新相关情报生成验证建议..."):
+                                    new_hint = ver.generate_verification_hint(row)
+                                    if lid and new_hint:
+                                        ver.update_verification_hint(lid, new_hint)
+                                    st.success("✅ 验证建议已生成")
+                                    time.sleep(0.5)
+                                    st.rerun()
 
 elif nav == "🏷️ 实体档案":
     st.subheader("🏷️ 实体档案与关联追踪")
@@ -1175,8 +1191,32 @@ elif nav == "📮 订阅管理":
     st.subheader("📮 专题订阅管理")
     st.caption("订阅会驱动 GitHub Actions 自动推送『订阅命中』情报到企业微信；同一条情报不会重复推送。")
 
+    st.markdown("### 🧩 预设专题模板（一键创建）")
+    templates = ver.list_templates()
+    if not READONLY:
+        t_cols = st.columns(min(3, len(templates)) if templates else 1)
+        for idx_t, (tpl_key, tpl) in enumerate(templates):
+            col = t_cols[idx_t % len(t_cols)]
+            with col:
+                with st.container(border=True):
+                    st.markdown(f"**{tpl['name']}**")
+                    st.caption(f"关键词：{tpl['keywords'][:60]}...")
+                    st.caption(f"主题：{tpl['topic_tags']} | 区域：{tpl['region_tags']}")
+                    if st.button(f"➕ 创建「{tpl_key}」订阅", key=f"btn_tpl_{core.stable_key(tpl_key)}", use_container_width=True):
+                        ok = ver.create_template_subscription(tpl_key, enabled=True, push_enabled=True)
+                        if ok:
+                            st.success("✅ 模板订阅已创建")
+                            time.sleep(0.6)
+                            st.rerun()
+                        else:
+                            st.error("❌ 创建失败，请检查 subscriptions 表权限")
+    else:
+        st.caption("只读模式下不可创建模板订阅。")
+
+    st.divider()
+
     with st.container(border=True):
-        st.markdown("**➕ 新增订阅**")
+        st.markdown("**➕ 手动新增订阅**")
         sub_name = st.text_input("订阅名称", placeholder="例如：日本防卫动态", key="sub_name")
         sub_keywords = st.text_input("关键词（逗号分隔）", placeholder="例如：自卫队, 防卫省, 军费", key="sub_keywords")
         sub_topics = st.text_input("主题标签（逗号分隔，空=不限）", placeholder="例如：日本动态, 大国与欧美", key="sub_topics")
@@ -1217,7 +1257,8 @@ elif nav == "📮 订阅管理":
                 st.markdown(
                     f'<span class="badge badge-low">启用：{sub.get("enabled")}</span>'
                     f'<span class="badge badge-low">推送：{sub.get("push_enabled")}</span>'
-                    f'<span class="badge badge-mid">最低信源等级：{sub.get("min_level_rank")}</span>',
+                    f'<span class="badge badge-mid">最低信源等级：{sub.get("min_level_rank")}</span>'
+                    f'<span class="badge badge-low">自动研判：{sub.get("auto_assess", True)}</span>',
                     unsafe_allow_html=True
                 )
                 st.caption(f"关键词：{sub.get('keywords') or '不限'} | 主题：{sub.get('topic_tags') or '不限'} | 区域：{sub.get('region_tags') or '不限'}")
@@ -1233,17 +1274,25 @@ elif nav == "📮 订阅管理":
 
 elif nav == "📈 推送与审计":
     st.subheader("📈 推送日志与系统审计")
-    st.caption("查看推送去重台账、突发/订阅推送统计、系统健康与安全提醒。")
+    st.caption("查看推送去重台账、突发/订阅推送统计、自动验证建议覆盖情况与系统健康。")
 
     push_logs = fetch_push_logs(100)
     burst_cnt = sum(1 for x in push_logs if "burst" in str(x.get("push_type", "")))
     sub_cnt = sum(1 for x in push_logs if "sub" in str(x.get("push_type", "")))
+    subs_all = core.fetch_subscriptions()
+    auto_assess_cnt = sum(1 for s in subs_all if s.get("auto_assess", True))
+    ledger_all = core.fetch_ledger(100)
+    hint_cover = sum(1 for r in ledger_all if str(r.get("verification_hint") or "").strip())
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("推送日志总数", len(push_logs))
     c2.metric("突发警报推送", burst_cnt)
     c3.metric("订阅命中推送", sub_cnt)
-    c4.metric("已启用订阅数", sum(1 for s in core.fetch_subscriptions() if s.get("enabled")))
+    c4.metric("已启用订阅数", sum(1 for s in subs_all if s.get("enabled")))
+
+    c5, c6 = st.columns(2)
+    c5.metric("自动研判订阅数", auto_assess_cnt)
+    c6.metric("判断验证建议覆盖", f"{hint_cover} / {len(ledger_all)}")
     st.divider()
 
     st.markdown("**🗂️ 最近推送记录（去重台账 push_logs）**")
