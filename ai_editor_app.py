@@ -2,14 +2,18 @@ import os
 import re
 import math
 import time
+import json
+import urllib.parse
 from datetime import datetime, timedelta
 import pandas as pd
 import streamlit as st
 import plotly.express as px
+import streamlit.components.v1 as components
 from jobs import intel_core as core
 
 st.set_page_config(page_title="全球政军情报指挥中心", page_icon="🌍", layout="wide")
 
+# ================= 注入 Streamlit Secrets 到环境变量 =================
 try:
     for k in ["SUPABASE_URL", "SUPABASE_KEY", "WECOM_WEBHOOK", "DEEPSEEK_API_KEY", "SITE_URL"]:
         if k in st.secrets:
@@ -19,18 +23,27 @@ except Exception:
 
 core.init_runtime()
 
+# ================= 只读模式 =================
 try:
     ro_param = str(st.query_params.get("readonly", "")).lower() in ["1", "true", "yes"]
 except Exception:
     ro_param = False
+
 if "readonly_mode" not in st.session_state:
     st.session_state.readonly_mode = ro_param
 
+READONLY = bool(st.session_state.get("readonly_mode", False))
+
+# ================= 清爽浅色 CSS =================
 st.markdown("""
 <style>
     .hero-title { font-size: 2.0rem; font-weight: 800; color: #1E3A8A; }
     .hero-sub { color: #64748b; margin-top: 4px; margin-bottom: 10px; font-size: 0.92rem; }
-    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.74rem; font-weight: 600; margin-right: 5px; margin-top: 4px; border: 1px solid transparent; }
+    .badge {
+        display: inline-block; padding: 2px 8px; border-radius: 999px;
+        font-size: 0.74rem; font-weight: 600; margin-right: 5px; margin-top: 4px;
+        border: 1px solid transparent;
+    }
     .badge-high { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
     .badge-mid { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
     .badge-low { background: #e2e8f0; color: #475569; border-color: #cbd5e1; }
@@ -38,7 +51,10 @@ st.markdown("""
     .badge-src-lv3 { background: #dbeafe; color: #1e40af; border-color: #93c5fd; }
     .badge-src-lv2 { background: #ede9fe; color: #5b21b6; border-color: #c4b5fd; }
     .badge-src-lv1 { background: #f1f5f9; color: #475569; border-color: #cbd5e1; }
-    .tag-entity { background: #e2e8f0; color: #475569; padding: 2px 8px; border-radius: 12px; font-size: 0.78em; margin-right: 5px; display: inline-block; margin-top: 5px; }
+    .tag-entity {
+        background: #e2e8f0; color: #475569; padding: 2px 8px; border-radius: 12px;
+        font-size: 0.78em; margin-right: 5px; display: inline-block; margin-top: 5px;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -52,9 +68,11 @@ if st.session_state.get("compact_mode", False):
         h2 { font-size: 1.2rem !important; }
         h3 { font-size: 1.05rem !important; }
         .stButton button { padding: 0.25rem 0.45rem !important; font-size: 0.78rem !important; min-height: 1.8rem !important; }
+        [data-testid="stMetric"] { padding: 6px !important; }
     </style>
     """, unsafe_allow_html=True)
 
+# ================= 登录 =================
 if "logged_in" not in st.session_state:
     st.session_state.logged_in = False
 if "login_fails" not in st.session_state:
@@ -86,6 +104,7 @@ if not st.session_state.logged_in:
                     st.error("❌ 密码错误。")
     st.stop()
 
+# ================= AI 限额 =================
 MAX_DAILY_LLM = 150
 if "llm_calls" not in st.session_state:
     st.session_state.llm_calls = 0
@@ -97,13 +116,30 @@ def consume_llm():
     st.session_state.llm_calls += 1
     return True
 
+# ================= 数据加载 =================
 all_data = core.fetch_all_news(200)
 history_data = core.fetch_history()
 internals = [i for i in history_data if not str(i.get("topic", "")).startswith("[快讯]")]
 due_rows, pending_cnt = core.get_due_ledger_summary(notified_only=False)
 gh_status = core.get_gh_status()
 sources_list = sorted({str(x.get("source", "")) for x in all_data if x.get("source")})[:30] if all_data else []
+subscriptions = core.fetch_subscriptions()
 
+def fetch_push_logs(limit=100):
+    if not core.BASE_URL:
+        return []
+    try:
+        r = core.SESSION.get(
+            f"{core.BASE_URL}/push_logs?select=*&order=pushed_at.desc&limit={limit}",
+            headers=core.HEADERS, timeout=10
+        )
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return []
+
+# ================= 侧边栏 =================
 with st.sidebar:
     st.header("📊 系统健康监控")
     latest_pub = str(all_data[0].get("published_at", ""))[:16] if all_data else ""
@@ -119,6 +155,7 @@ with st.sidebar:
         st.warning(f"🔔 判断台账：{len(due_rows)} 条已到期待验证")
     elif pending_cnt:
         st.caption(f"📒 判断台账：待验证 {pending_cnt} 条，暂无到期")
+    st.caption(f"📮 已启用订阅：{sum(1 for s in subscriptions if s.get('enabled'))} 条")
 
     st.divider()
     st.header("🎛️ 全局高级筛选")
@@ -133,10 +170,13 @@ with st.sidebar:
     st.header("⚙️ 显示与分享")
     st.session_state["compact_mode"] = st.checkbox("📱 移动端紧凑模式", value=st.session_state.get("compact_mode", False))
     st.session_state["readonly_mode"] = st.checkbox("🔗 只读分享模式", value=st.session_state.get("readonly_mode", False))
-    READONLY = bool(st.session_state["readonly_mode"])
+    READONLY = bool(st.session_state.get("readonly_mode", False))
     if READONLY:
-        st.caption("只读模式已开启：隐藏推送、保存、删除等写操作。")
-        st.code(f"{core.SITE_URL}/?readonly=1", language=None)
+        st.caption("只读模式已开启：隐藏推送、保存、删除、订阅增删等写操作。")
+        try:
+            st.code(f"{core.SITE_URL}/?readonly=1", language=None)
+        except Exception:
+            pass
 
     st.divider()
     st.header("📱 微信预警系统")
@@ -180,6 +220,7 @@ with st.sidebar:
         st.session_state.logged_in = False
         st.rerun()
 
+# ================= 通用渲染 =================
 def render_confidence_badges(text):
     meta = core.parse_assessment_meta(text)
     badges = []
@@ -193,6 +234,36 @@ def render_confidence_badges(text):
         badges.append(f'<span class="badge badge-low">窗口：{meta["time_window"]}</span>')
     if badges:
         st.markdown("".join(badges), unsafe_allow_html=True)
+
+def render_formal_report_actions(items, title, report_text="", key_suffix=""):
+    """正式 HTML 简报：下载 + 预览/打印。"""
+    if not items:
+        return
+    html_bytes = core.make_formal_html_report(title, items[:30], report_text or "")
+    c1, c2 = st.columns(2)
+    with c1:
+        st.download_button(
+            "🌐 下载正式 HTML 简报（可打印/另存 PDF）",
+            data=html_bytes,
+            file_name=f"formal_report_{core.stable_key(title)}_{datetime.now().strftime('%Y%m%d_%H%M')}.html",
+            mime="text/html",
+            use_container_width=True,
+            key=f"dl_html_{core.stable_key(title)}_{key_suffix}"
+        )
+    with c2:
+        preview_key = f"html_preview_{core.stable_key(title)}_{key_suffix}"
+        if st.button("👁️ 预览正式 HTML 简报", key=f"btn_html_preview_{core.stable_key(title)}_{key_suffix}", use_container_width=True):
+            st.session_state[preview_key] = html_bytes
+        if preview_key in st.session_state:
+            if st.button("🗑️ 关闭预览", key=f"btn_html_close_{core.stable_key(title)}_{key_suffix}", use_container_width=True):
+                st.session_state.pop(preview_key, None)
+                st.rerun()
+
+    preview_key = f"html_preview_{core.stable_key(title)}_{key_suffix}"
+    if preview_key in st.session_state:
+        with st.container(border=True):
+            st.caption("正式 HTML 简报预览（可滚动；如需 PDF，请下载后用浏览器打开并点击“打印 / 另存为 PDF”）：")
+            components.html(st.session_state[preview_key].decode("utf-8"), height=720, scrolling=True)
 
 def render_news_item(item, prefix="item", show_similarity=False, allow_push=True, zh_title=None):
     raw_title = str(item.get("title", "无标题")).replace("\n", " ").strip()
@@ -327,6 +398,7 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
 
     st.caption(f"筛选后共 {total} 条 | 当前第 {page}/{max_page} 页 | 每页 {page_size} 条")
 
+    # 导航与导出
     c1, c2, c3, c4 = st.columns([1, 1, 1, 1])
     with c1:
         if st.button("⬅️ 上一页", key=f"prev_{page_key}", use_container_width=True):
@@ -357,6 +429,8 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
             key=f"dl_docx_{page_key}"
         )
 
+    render_formal_report_actions(filtered[:30], export_title, "", key_suffix=page_key)
+
     start = (page - 1) * page_size
     page_items = filtered[start:start + page_size]
 
@@ -371,10 +445,11 @@ def render_paged_results(items, prefix, show_similarity=False, page_key=None, ex
         unique_prefix = f"{prefix}_{start + idx}"
         render_news_item(it, prefix=unique_prefix, show_similarity=show_similarity, allow_push=allow_push, zh_title=zh_t)
 
+# ================= 导航 =================
 st.markdown("""
 <div>
   <div class="hero-title">🌍 全球政军情报指挥中心</div>
-  <div class="hero-sub">原文证据链 · 中文标题缓存 · 日本六板块 · 多源交叉验证 · 智能研判 · 判断台账回测 · Word 简报</div>
+  <div class="hero-sub">原文证据链 · 中文标题缓存 · 日本六板块 · 多源交叉验证 · 智能研判 · 判断台账回测 · 订阅推送 · 正式 HTML/Word 简报</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -387,7 +462,9 @@ NAV_OPTIONS = [
     "🛰️ AI 语义检索",
     "💬 AI 情报参谋",
     "📒 判断台账与回测",
-    "🏷️ 实体档案"
+    "🏷️ 实体档案",
+    "📮 订阅管理",
+    "📈 推送与审计"
 ]
 
 try:
@@ -410,6 +487,7 @@ def sync_nav_query():
 
 nav = st.radio("导航", NAV_OPTIONS, horizontal=True, key="main_nav", label_visibility="collapsed", on_change=sync_nav_query)
 
+# ================= 各页面 =================
 if nav == "📊 情报大屏":
     st.subheader("📈 情报态势感知大屏")
     filtered_all = core.apply_filters(all_data, filter_days, selected_sources, min_level_rank, sort_by)
@@ -520,6 +598,10 @@ if nav == "📊 情报大屏":
                 docx_bytes = core.make_docx_bytes("全球军政与国内政经深度内参", filtered_all, current_report)
                 st.download_button("📄 导出内参 Word", data=docx_bytes, file_name=f"daily_brief_{datetime.now().strftime('%Y%m%d')}.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", use_container_width=True, key="dl_daily_brief_docx")
 
+        current_report = st.session_state.get("deep_report") or (internals[0].get("summary") if internals else "")
+        if current_report:
+            render_formal_report_actions(filtered_all[:30], "全球军政与国内政经深度内参", current_report, key_suffix="daily_brief")
+
         if st.session_state.get("deep_report"):
             with st.container(border=True):
                 st.caption(f"当前生成范围：{st.session_state.get('deep_report_scope', scope)}")
@@ -555,8 +637,6 @@ if nav == "📊 情报大屏":
 
 elif nav == "🇯🇵 日本全动态":
     st.subheader("🇯🇵 日本全动态（政军经外 · 六大板块独立中心）")
-    st.caption("从顶部独立导航进入；支持六大板块抓取、整体趋势、日本专题深度内参生成与简报导出。")
-
     jp_db_items = [it for it in all_data if it.get("region_tag") == "日本" or it.get("topic_tag") == "日本动态"]
     jp_db_items.sort(key=lambda x: core.item_time(x).timestamp() if core.item_time(x) else 0, reverse=True)
 
@@ -605,6 +685,7 @@ elif nav == "🇯🇵 日本全动态":
                         st.rerun()
                     else:
                         st.error(f"❌ 保存失败: {res}")
+            render_formal_report_actions(jp_db_items[:30] if jp_db_items else [], "日本全动态专题深度内参", st.session_state["jp_report"], key_suffix="jp_report")
 
     st.divider()
     if jp_db_items:
@@ -695,7 +776,6 @@ elif nav == "🧩 事件聚合与验证":
 elif nav == "🎯 重点追踪":
     st.subheader("🎯 重点人物、国内议题与全球核心赛道追踪")
     st.caption("🇯🇵 日本全动态已升级为顶部独立一级导航。")
-
     targets = [
         ("🇺🇸 美国总统/白宫", '"US President" OR "President Trump" OR "Donald Trump" OR "White House"', False),
         ("🇷🇺 普京/俄罗斯", '"Vladimir Putin" OR "President Putin" OR Kremlin', False),
@@ -858,7 +938,6 @@ elif nav == "💬 AI 情报参谋":
 
 elif nav == "📒 判断台账与回测":
     st.subheader("📒 判断台账与研判回测")
-    st.caption("支持到期提醒、一键延后 7 天、人工验证状态与准确率统计。")
     ledger_data = core.fetch_ledger(100)
     if not ledger_data:
         st.info("暂无判断台账记录。请先在任意情报卡片点击『🧠 智能研判』，再点『📌 存入判断台账』。")
@@ -979,7 +1058,6 @@ elif nav == "📒 判断台账与回测":
 
 elif nav == "🏷️ 实体档案":
     st.subheader("🏷️ 实体档案与关联追踪")
-    st.caption("输入实体名称（中英文均可），查看相关新闻、时间趋势与共现实体。")
     default_entity = st.session_state.get("entity_query", "日本")
     entity_query = st.text_input("实体名称", value=default_entity, placeholder="例如：日本、防卫省、Nvidia、伊朗", key="entity_query_input")
     if st.button("🔍 查询实体档案", type="primary"):
@@ -1022,3 +1100,107 @@ elif nav == "🏷️ 实体档案":
             st.divider()
             st.markdown("**📰 相关情报列表**")
             render_paged_results(matched_sorted, prefix=f"entity_{core.stable_key(q)}", show_similarity=False, page_key="entity_page", export_title=f"{q} 实体档案情报简报")
+
+elif nav == "📮 订阅管理":
+    st.subheader("📮 专题订阅管理")
+    st.caption("订阅会驱动 GitHub Actions 自动推送『订阅命中』情报到企业微信；同一条情报不会重复推送。")
+
+    with st.container(border=True):
+        st.markdown("**➕ 新增订阅**")
+        sub_name = st.text_input("订阅名称", placeholder="例如：日本防卫动态", key="sub_name")
+        sub_keywords = st.text_input("关键词（逗号分隔）", placeholder="例如：自卫队, 防卫省, 军费", key="sub_keywords")
+        sub_topics = st.text_input("主题标签（逗号分隔，空=不限）", placeholder="例如：日本动态, 大国与欧美", key="sub_topics")
+        sub_regions = st.text_input("区域标签（逗号分隔，空=不限）", placeholder="例如：日本, 中国, 中东", key="sub_regions")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            sub_min_rank = st.selectbox("最低信源等级", [1, 2, 3, 4], index=0, format_func=lambda x: {1: "1-聚合/其他", 2: "2-主流媒体及以上", 3: "3-通讯社/官方", 4: "4-仅官方"}[x])
+        with c2:
+            sub_push = st.checkbox("开启微信推送", value=True, key="sub_push")
+        with c3:
+            sub_enabled = st.checkbox("启用订阅", value=True, key="sub_enabled")
+
+        if not READONLY:
+            if st.button("➕ 保存新订阅", type="primary", use_container_width=True):
+                if not sub_name.strip():
+                    st.warning("请填写订阅名称")
+                else:
+                    ok = core.save_subscription(sub_name, sub_keywords, sub_topics, sub_regions, sub_min_rank, sub_push, sub_enabled)
+                    if ok:
+                        st.success("✅ 订阅已保存")
+                        time.sleep(0.6)
+                        st.rerun()
+                    else:
+                        st.error("❌ 保存订阅失败，请检查 subscriptions 表与权限")
+        else:
+            st.caption("只读模式下不可新增订阅。")
+
+    st.divider()
+    st.markdown("**📋 现有订阅**")
+    subs = core.fetch_subscriptions()
+    if not subs:
+        st.info("暂无订阅。")
+    else:
+        for sub in subs:
+            sid = sub.get("id")
+            with st.container(border=True):
+                st.markdown(f"**{sub.get('name', '未命名')}**")
+                st.markdown(
+                    f'<span class="badge badge-low">启用：{sub.get("enabled")}</span>'
+                    f'<span class="badge badge-low">推送：{sub.get("push_enabled")}</span>'
+                    f'<span class="badge badge-mid">最低信源等级：{sub.get("min_level_rank")}</span>',
+                    unsafe_allow_html=True
+                )
+                st.caption(f"关键词：{sub.get('keywords') or '不限'} | 主题：{sub.get('topic_tags') or '不限'} | 区域：{sub.get('region_tags') or '不限'}")
+                if not READONLY:
+                    if st.button("🗑️ 删除此订阅", key=f"del_sub_{sid}", use_container_width=True):
+                        ok = core.delete_subscription(sid)
+                        if ok:
+                            st.success("✅ 已删除")
+                            time.sleep(0.5)
+                            st.rerun()
+                        else:
+                            st.error("❌ 删除失败")
+
+elif nav == "📈 推送与审计":
+    st.subheader("📈 推送日志与系统审计")
+    st.caption("查看推送去重台账、突发/订阅推送统计、系统健康与安全提醒。")
+
+    push_logs = fetch_push_logs(100)
+    burst_cnt = sum(1 for x in push_logs if "burst" in str(x.get("push_type", "")))
+    sub_cnt = sum(1 for x in push_logs if "sub" in str(x.get("push_type", "")))
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("推送日志总数", len(push_logs))
+    c2.metric("突发警报推送", burst_cnt)
+    c3.metric("订阅命中推送", sub_cnt)
+    c4.metric("已启用订阅数", sum(1 for s in core.fetch_subscriptions() if s.get("enabled")))
+    st.divider()
+
+    st.markdown("**🗂️ 最近推送记录（去重台账 push_logs）**")
+    if not push_logs:
+        st.info("暂无推送记录。")
+    else:
+        df_logs = pd.DataFrame(push_logs)
+        display_cols = [c for c in ["pushed_at", "push_type", "title", "item_key"] if c in df_logs.columns]
+        if display_cols:
+            df_logs = df_logs[display_cols].rename(columns={
+                "pushed_at": "推送时间",
+                "push_type": "推送类型",
+                "title": "标题",
+                "item_key": "去重键"
+            })
+            st.dataframe(df_logs, use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.markdown("**🛡️ 系统健康与安全审计**")
+    st.write(f"- 库内情报总数：**{len(all_data)}**")
+    st.write(f"- 今日 AI 调用估算：**{st.session_state.llm_calls} / {MAX_DAILY_LLM}**")
+    st.write(f"- 判断台账待验证：**{pending_cnt}** 条，已到期：**{len(due_rows)}** 条")
+    if gh_status:
+        st.write(f"- GitHub Actions 最近运行：**{gh_status.get('conclusion')}**（{gh_status.get('updated_at')}）")
+        if gh_status.get("url"):
+            st.link_button("查看 Actions 运行日志", gh_status["url"])
+    else:
+        st.write("- GitHub Actions 状态获取失败/限流")
+
+    st.warning("如密钥曾在截图或公开渠道暴露，请立即轮换 Supabase Key、DeepSeek API Key 和 WECOM_WEBHOOK。")
