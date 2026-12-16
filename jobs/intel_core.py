@@ -233,11 +233,7 @@ def was_pushed(item_key):
 def log_push(item_key, title, push_type):
     if not BASE_URL:
         return
-    payload = {
-        "item_key": str(item_key),
-        "title": str(title)[:300],
-        "push_type": str(push_type)
-    }
+    payload = {"item_key": str(item_key), "title": str(title)[:300], "push_type": str(push_type)}
     try:
         h = HEADERS.copy()
         h["Prefer"] = "resolution=merge-duplicates"
@@ -902,11 +898,15 @@ def push_burst_and_subscription_alerts(items):
         title_zh = it.get("title_zh") or it.get("title", "")
         raw_title = it.get("title", "")
         url = it.get("url", "")
+        summary = str(it.get("summary", ""))[:140]
+        topic = it.get("topic_tag", "")
+        region = it.get("region_tag", "")
         level = classify_push_level(it)
         matched_subs = [s.get("name", "") for s in subs if item_matches_subscription(it, s)]
         if level == "burst":
+            extra = f"\n> **摘要：** {summary}" if summary else ""
             res = send_to_wecom(
-                f"### ⚡ 突发情报警报\n> **中文：** {title_zh}\n> **原文：** {raw_title[:160]}\n> **来源：** {it.get('source', '未知')}\n\n[点击查看原文]({url})"
+                f"### ⚡ 突发情报警报\n> **中文：** {title_zh}\n> **原文：** {raw_title[:140]}{extra}\n> **主题/区域：** {topic}/{region}\n> **来源：** {it.get('source', '未知')}\n\n[点击查看原文]({url})\n[打开指挥中心]({SITE_URL})"
             )
             if res == "success":
                 log_push(key, title_zh, "burst")
@@ -914,8 +914,9 @@ def push_burst_and_subscription_alerts(items):
             continue
         if matched_subs:
             sub_names = "、".join(matched_subs[:3])
+            extra = f"\n> **摘要：** {summary}" if summary else ""
             res = send_to_wecom(
-                f"### 📨 订阅命中：{sub_names}\n> **中文：** {title_zh}\n> **原文：** {raw_title[:160]}\n> **主题：** {it.get('topic_tag', '')}/{it.get('region_tag', '')}\n\n[点击查看原文]({url})"
+                f"### 📨 订阅命中：{sub_names}\n> **中文：** {title_zh}\n> **原文：** {raw_title[:140]}{extra}\n> **主题/区域：** {topic}/{region}\n\n[点击查看原文]({url})\n[打开指挥中心]({SITE_URL})"
             )
             if res == "success":
                 log_push(key, title_zh, f"sub:{sub_names}")
@@ -967,7 +968,25 @@ def hybrid_search(query):
             it["hit_type"] = "语义命中"
             it["score"] = sim
             merged[key] = it
+
+    # 重排：信源等级 + 时间新鲜度加权
+    now = datetime.now().astimezone()
+    for it in merged.values():
+        base = float(it.get("score", 0) or 0)
+        lvl_rank = get_source_level(it.get("title", ""), it.get("source", ""))["rank"]
+        dt = item_time(it)
+        fresh = 0.0
+        if dt:
+            try:
+                age_days = max(0, (now - dt).days)
+                fresh = max(0.0, 0.15 - 0.01 * age_days)
+            except Exception:
+                fresh = 0.0
+        it["score"] = base + 0.05 * lvl_rank + fresh
+
     results = list(merged.values())
+    results.sort(key=lambda x: float(x.get("score", 0) or 0), reverse=True)
+
     fallback = ""
     if not results:
         try:
@@ -981,6 +1000,90 @@ def hybrid_search(query):
         except Exception:
             pass
     return results, fallback
+
+def rag_answer(query, chat_history=None):
+    """带引用编号的 RAG 问答：混合检索 + 来源编号。"""
+    chat_history = chat_history or []
+    results, fallback = hybrid_search(query)
+    if not results:
+        return {"answer": "抱歉，情报库中暂未检索到相关信息，建议先抓取最新数据。", "citations": [], "fallback": fallback}
+
+    # 最多取前 6 条作为参考资料
+    picked = []
+    seen = set()
+    for it in results:
+        key = str(it.get("id") or it.get("title") or it.get("url"))
+        if key in seen:
+            continue
+        seen.add(key)
+        picked.append(it)
+        if len(picked) >= 6:
+            break
+
+    context_lines = []
+    citations = []
+    for idx, it in enumerate(picked, 1):
+        t_zh = it.get("title_zh") or it.get("title", "无标题")
+        t_raw = it.get("title", "")
+        src = it.get("source", "未知")
+        pub = str(it.get("published_at") or it.get("seendate") or "")[:16]
+        url = it.get("url", "")
+        summary = it.get("summary", "")
+        snippet = str(it.get("content", ""))[:240] if it.get("content") and it.get("content") != t_raw else ""
+        context_lines.append(
+            f"[{idx}] 标题：{t_zh}\n原文：{t_raw}\n来源：{src} | 时间：{pub}\n摘要：{summary or '无'}\n片段：{snippet or '无'}\n链接：{url}\n"
+        )
+        citations.append({
+            "idx": idx,
+            "title": t_zh,
+            "raw_title": t_raw,
+            "source": src,
+            "time": pub,
+            "url": url
+        })
+
+    context = "\n".join(context_lines)
+    hist_text = ""
+    if chat_history:
+        recent_hist = chat_history[-4:]
+        hist_text = "\n".join([f"{m.get('role', 'user')}: {m.get('content', '')[:200]}" for m in recent_hist])
+
+    prompt = f"""你是资深政经与军政情报分析参谋。请严格基于以下参考资料回答问题，禁止编造。
+回答中必须使用 `[1]`、`[2]` 这样的编号引用对应参考资料；如果参考资料不足以回答，请明确说明“现有情报不足以确认”，并指出建议补充的信源方向。
+
+【最近对话】
+{hist_text or "无"}
+
+【参考资料】
+{context}
+
+【用户问题】
+{query}
+
+请按以下结构输出：
+### 🎯 研判结论
+（明确结论 + 置信度：高/中/低，并带引用编号）
+
+### 📌 关键依据
+- 分条列出事实，每条后带 `[编号]`
+
+### 🔭 后续观察建议
+- 2-3 个可验证信号
+"""
+    try:
+        client = get_ai_client()
+        resp = client.chat.completions.create(
+            model=get_model_name(),
+            messages=[
+                {"role": "system", "content": "你是一名严谨的情报参谋，只基于参考资料回答，必须带引用编号。"},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.25, timeout=35
+        )
+        answer = resp.choices[0].message.content
+    except Exception as e:
+        answer = f"⚠️ RAG 参谋生成失败: {e}"
+    return {"answer": answer, "citations": citations, "fallback": fallback}
 
 def apply_filters(items, filter_days=0, selected_sources=None, min_level_rank=0, sort_by="最新优先"):
     out = []
@@ -1148,10 +1251,8 @@ def make_formal_html_report(title, items, report_text="", author="首席分析�
         for e in parse_entities(it.get("entities")):
             if e.get("label") in ["LOC", "ORG", "PERSON", "GPE"]:
                 entity_counter[e.get("text", "")] += 1
-
     level_rows = "".join([f"<tr><td>{html.escape(str(k))}</td><td>{v}</td></tr>" for k, v in level_counter.most_common()])
     ent_rows = "".join([f"<tr><td>{html.escape(str(k))}</td><td>{v}</td></tr>" for k, v in entity_counter.most_common(10)])
-
     evidence_rows = []
     for idx, it in enumerate(items[:30], 1):
         t_zh = it.get("title_zh") or it.get("title", "无标题")
@@ -1162,88 +1263,13 @@ def make_formal_html_report(title, items, report_text="", author="首席分析�
         url = it.get("url", "")
         summary = it.get("summary", "")
         raw_note = f"<div class='muted'>原文：{html.escape(str(t_raw))}</div>" if t_zh != t_raw else ""
-        evidence_rows.append(f"""
-        <tr>
-          <td>{idx}</td>
-          <td>{html.escape(pub)}</td>
-          <td><span class="lvl">{html.escape(lvl['label'])}</span></td>
-          <td>{html.escape(str(src))}<div class="muted">{html.escape(str(lvl['media']))}</div></td>
-          <td><strong>{html.escape(str(t_zh))}</strong>{raw_note}{('<div class="summary">洞察：' + html.escape(str(summary)) + '</div>') if summary else ''}</td>
-          <td>{('<a href="' + html.escape(str(url)) + '">链接</a>') if url else '-'}</td>
-        </tr>""")
+        evidence_rows.append(f"""<tr><td>{idx}</td><td>{html.escape(pub)}</td><td><span class="lvl">{html.escape(lvl['label'])}</span></td><td>{html.escape(str(src))}<div class="muted">{html.escape(str(lvl['media']))}</div></td><td><strong>{html.escape(str(t_zh))}</strong>{raw_note}{('<div class="summary">洞察：' + html.escape(str(summary)) + '</div>') if summary else ''}</td><td>{('<a href="' + html.escape(str(url)) + '">链接</a>') if url else '-'}</td></tr>""")
     report_html = "".join([f"<p>{html.escape(line)}</p>" for line in str(report_text or "（未生成长篇内参，以下为情报证据链。）").split("\n") if line.strip()])
-
-    return f"""<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8">
-<title>{html.escape(title)}</title>
-<style>
-  @page {{ size: A4; margin: 18mm 14mm; }}
-  body {{ font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; color: #0f172a; background: #fff; line-height: 1.6; }}
-  .cover {{ border-bottom: 3px solid #1e3a8a; padding-bottom: 16px; margin-bottom: 24px; }}
-  .secret {{ display:inline-block; background:#fee2e2; color:#991b1b; border:1px solid #fca5a5; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:700; }}
-  h1 {{ font-size: 24px; color:#1e3a8a; margin: 12px 0 6px; }}
-  h2 {{ font-size: 17px; color:#1e40af; border-left: 4px solid #3b82f6; padding-left: 8px; margin-top: 24px; }}
-  .meta {{ color:#475569; font-size: 13px; }}
-  .muted {{ color:#64748b; font-size: 12px; }}
-  .summary {{ color:#1e3a8a; background:#eff6ff; border:1px solid #bfdbfe; padding:6px 8px; border-radius:6px; font-size:12px; margin-top:4px; }}
-  table {{ width:100%; border-collapse: collapse; margin: 10px 0 18px; font-size: 12px; }}
-  th, td {{ border:1px solid #cbd5e1; padding:6px 8px; text-align:left; vertical-align:top; }}
-  th {{ background:#e2e8f0; color:#1e293b; }}
-  .lvl {{ background:#e0f2fe; color:#075985; padding:1px 6px; border-radius:10px; font-size:11px; }}
-  .toc {{ background:#f8fafc; border:1px solid #e2e8f0; padding:10px 14px; border-radius:8px; }}
-  @media print {{ .no-print {{ display:none; }} }}
-</style>
-</head>
-<body>
-  <div class="no-print" style="margin-bottom:12px;">
-    <button onclick="window.print()" style="padding:8px 14px; background:#2563eb; color:#fff; border:none; border-radius:6px; cursor:pointer; font-weight:600;">🖨️ 打印 / 另存为 PDF</button>
-  </div>
-  <div class="cover">
-    <span class="secret">密级：内部研判 / 仅限决策层</span>
-    <h1>{html.escape(title)}</h1>
-    <div class="meta">生成时间：{now} &nbsp;|&nbsp; 编制：{html.escape(author)} &nbsp;|&nbsp; 情报条目数：{len(items)}</div>
-  </div>
-
-  <div class="toc">
-    <strong>目录：</strong>
-    <div>一、核心研判摘要</div>
-    <div>二、统计摘要（信源等级分布 / 高频实体 Top 10）</div>
-    <div>三、情报条目与证据链</div>
-    <div>四、来源附录</div>
-  </div>
-
-  <h2>一、核心研判摘要</h2>
-  {report_html}
-
-  <h2>二、统计摘要</h2>
-  <h3>信源等级分布</h3>
-  <table><thead><tr><th>信源等级</th><th>数量</th></tr></thead><tbody>{level_rows or '<tr><td colspan="2">无</td></tr>'}</tbody></table>
-  <h3>高频实体 Top 10</h3>
-  <table><thead><tr><th>实体</th><th>出现次数</th></tr></thead><tbody>{ent_rows or '<tr><td colspan="2">无</td></tr>'}</tbody></table>
-
-  <h2>三、情报条目与证据链</h2>
-  <table>
-    <thead><tr><th>#</th><th>时间</th><th>等级</th><th>来源</th><th>中文标题与洞察</th><th>原文</th></tr></thead>
-    <tbody>{''.join(evidence_rows) or '<tr><td colspan="6">暂无情报条目</td></tr>'}</tbody>
-  </table>
-
-  <h2>四、来源附录</h2>
-  <p>本简报基于情报库与实时信源自动汇总，AI 研判结论需结合原文链接人工复核。建议定期轮换 Supabase / DeepSeek / Webhook 密钥。</p>
-</body>
-</html>"""
+    return f"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>{html.escape(title)}</title><style>@page{{size:A4;margin:18mm 14mm;}}body{{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#0f172a;background:#fff;line-height:1.6;}}.cover{{border-bottom:3px solid #1e3a8a;padding-bottom:16px;margin-bottom:24px;}}.secret{{display:inline-block;background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:700;}}h1{{font-size:24px;color:#1e3a8a;margin:12px 0 6px;}}h2{{font-size:17px;color:#1e40af;border-left:4px solid #3b82f6;padding-left:8px;margin-top:24px;}}.meta{{color:#475569;font-size:13px;}}.muted{{color:#64748b;font-size:12px;}}.summary{{color:#1e3a8a;background:#eff6ff;border:1px solid #bfdbfe;padding:6px 8px;border-radius:6px;font-size:12px;margin-top:4px;}}table{{width:100%;border-collapse:collapse;margin:10px 0 18px;font-size:12px;}}th,td{{border:1px solid #cbd5e1;padding:6px 8px;text-align:left;vertical-align:top;}}th{{background:#e2e8f0;color:#1e293b;}}.lvl{{background:#e0f2fe;color:#075985;padding:1px 6px;border-radius:10px;font-size:11px;}}.toc{{background:#f8fafc;border:1px solid #e2e8f0;padding:10px 14px;border-radius:8px;}}@media print{{.no-print{{display:none;}}}}</style></head><body><div class="no-print" style="margin-bottom:12px;"><button onclick="window.print()" style="padding:8px 14px;background:#2563eb;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:600;">🖨️ 打印 / 另存为 PDF</button></div><div class="cover"><span class="secret">密级：内部研判 / 仅限决策层</span><h1>{html.escape(title)}</h1><div class="meta">生成时间：{now} &nbsp;|&nbsp; 编制：{html.escape(author)} &nbsp;|&nbsp; 情报条目数：{len(items)}</div></div><div class="toc"><strong>目录：</strong><div>一、核心研判摘要</div><div>二、统计摘要（信源等级分布 / 高频实体 Top 10）</div><div>三、情报条目与证据链</div><div>四、来源附录</div></div><h2>一、核心研判摘要</h2>{report_html}<h2>二、统计摘要</h2><h3>信源等级分布</h3><table><thead><tr><th>信源等级</th><th>数量</th></tr></thead><tbody>{level_rows or '<tr><td colspan="2">无</td></tr>'}</tbody></table><h3>高频实体 Top 10</h3><table><thead><tr><th>实体</th><th>出现次数</th></tr></thead><tbody>{ent_rows or '<tr><td colspan="2">无</td></tr>'}</tbody></table><h2>三、情报条目与证据链</h2><table><thead><tr><th>#</th><th>时间</th><th>等级</th><th>来源</th><th>中文标题与洞察</th><th>原文</th></tr></thead><tbody>{''.join(evidence_rows) or '<tr><td colspan="6">暂无情报条目</td></tr>'}</tbody></table><h2>四、来源附录</h2><p>本简报基于情报库与实时信源自动汇总，AI 研判结论需结合原文链接人工复核。建议定期轮换 Supabase / DeepSeek / Webhook 密钥。</p></body></html>"""
 
 def make_brief_markdown(title, items, report_text=""):
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
-    lines = [
-        f"# {title}", "",
-        "- **密级**：内部研判 / 仅限决策层",
-        f"- **生成时间**：{now}",
-        f"- **情报条目数**：{len(items)}", "",
-        "## 一、核心研判摘要", report_text if report_text else "（未生成长篇内参，以下为情报条目证据链。）", "",
-        "## 二、情报条目与证据链", ""
-    ]
+    lines = [f"# {title}", "", "- **密级**：内部研判 / 仅限决策层", f"- **生成时间**：{now}", f"- **情报条目数**：{len(items)}", "", "## 一、核心研判摘要", report_text if report_text else "（未生成长篇内参，以下为情报条目证据链。）", "", "## 二、情报条目与证据链", ""]
     for idx, it in enumerate(items[:30], 1):
         t_zh = it.get("title_zh") or it.get("title", "无标题")
         t_raw = it.get("title", "")
@@ -1271,7 +1297,6 @@ def make_docx_bytes(title, items, report_text=""):
     p.add_run("密级：内部研判 / 仅限决策层\n")
     p.add_run(f"生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}\n")
     p.add_run(f"情报条目数：{len(items)}")
-
     doc.add_heading("一、核心研判摘要", level=1)
     if report_text:
         for line in str(report_text).split("\n"):
@@ -1279,7 +1304,6 @@ def make_docx_bytes(title, items, report_text=""):
                 doc.add_paragraph(line)
     else:
         doc.add_paragraph("（未生成长篇内参，以下为情报条目证据链。）")
-
     doc.add_heading("二、统计摘要", level=1)
     level_counter = Counter()
     entity_counter = Counter()
@@ -1289,7 +1313,6 @@ def make_docx_bytes(title, items, report_text=""):
         for e in parse_entities(it.get("entities")):
             if e.get("label") in ["LOC", "ORG", "PERSON", "GPE"]:
                 entity_counter[e.get("text", "")] += 1
-
     if level_counter:
         doc.add_paragraph("表 1：信源等级分布")
         table1 = doc.add_table(rows=1, cols=2)
@@ -1300,7 +1323,6 @@ def make_docx_bytes(title, items, report_text=""):
             row = table1.add_row().cells
             row[0].text = str(lvl)
             row[1].text = str(cnt)
-
     if entity_counter:
         doc.add_paragraph("表 2：高频实体 Top 10")
         table2 = doc.add_table(rows=1, cols=2)
@@ -1311,7 +1333,6 @@ def make_docx_bytes(title, items, report_text=""):
             row = table2.add_row().cells
             row[0].text = str(ent)
             row[1].text = str(cnt)
-
     doc.add_heading("三、情报条目与证据链", level=1)
     table3 = doc.add_table(rows=1, cols=6)
     hdr = table3.rows[0].cells
@@ -1333,9 +1354,93 @@ def make_docx_bytes(title, items, report_text=""):
         row[5].text = str(url)[:120]
         if summary:
             doc.add_paragraph(f"[{idx}] 洞察：{summary}")
-
     doc.add_heading("四、来源附录", level=1)
     doc.add_paragraph("本简报基于情报库与实时信源自动汇总，AI 研判结论需结合原文链接人工复核。")
     buf = io.BytesIO()
     doc.save(buf)
+    return buf.getvalue()
+
+def make_excel_bytes(title, items, report_text="", ledger_rows=None):
+    """多工作表 Excel 导出：情报条目、统计摘要、可选判断台账。"""
+    buf = io.BytesIO()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    item_rows = []
+    level_counter = Counter()
+    entity_counter = Counter()
+    for idx, it in enumerate(items[:100], 1):
+        t_zh = it.get("title_zh") or it.get("title", "无标题")
+        t_raw = it.get("title", "")
+        src = it.get("source", "未知")
+        lvl = get_source_level(t_raw, src)
+        level_counter[lvl["label"]] += 1
+        ents = parse_entities(it.get("entities"))
+        for e in ents:
+            if e.get("label") in ["LOC", "ORG", "PERSON", "GPE"]:
+                entity_counter[e.get("text", "")] += 1
+        item_rows.append({
+            "序号": idx,
+            "发布时间": str(it.get("published_at") or it.get("seendate") or "")[:16],
+            "区域": it.get("region_tag", ""),
+            "主题": it.get("topic_tag", ""),
+            "信源等级": lvl["label"],
+            "来源": src,
+            "媒体": lvl["media"],
+            "中文标题": t_zh,
+            "原文标题": t_raw,
+            "AI摘要": it.get("summary", ""),
+            "实体": ", ".join([f"{e.get('text')}({e.get('label')})" for e in ents[:8]]),
+            "原文链接": it.get("url", ""),
+        })
+
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        if item_rows:
+            df_items = pd.DataFrame(item_rows)
+        else:
+            df_items = pd.DataFrame(columns=["序号", "发布时间", "区域", "主题", "信源等级", "来源", "媒体", "中文标题", "原文标题", "AI摘要", "实体", "原文链接"])
+        df_items.to_excel(writer, sheet_name="情报条目", index=False)
+
+        stats_rows = [
+            {"类型": "报告标题", "名称": title, "数量": ""},
+            {"类型": "生成时间", "名称": now_str, "数量": ""},
+            {"类型": "情报条数", "名称": "总条数", "数量": len(items)},
+        ]
+        for k, v in level_counter.most_common():
+            stats_rows.append({"类型": "信源等级分布", "名称": k, "数量": v})
+        for k, v in entity_counter.most_common(15):
+            stats_rows.append({"类型": "高频实体Top15", "名称": k, "数量": v})
+        pd.DataFrame(stats_rows).to_excel(writer, sheet_name="统计摘要", index=False)
+
+        summary_rows = []
+        for line in str(report_text or "（未生成长篇内参）").split("\n"):
+            if line.strip():
+                summary_rows.append({"核心研判摘要": line.strip()})
+        pd.DataFrame(summary_rows).to_excel(writer, sheet_name="核心研判摘要", index=False)
+
+        if ledger_rows:
+            lrows = []
+            for r in ledger_rows[:100]:
+                lrows.append({
+                    "标题": r.get("title", ""),
+                    "状态": r.get("status", ""),
+                    "置信度": r.get("confidence", ""),
+                    "紧迫度": r.get("urgency", ""),
+                    "时间窗口": r.get("time_window", ""),
+                    "来源": r.get("source", ""),
+                    "创建时间": str(r.get("created_at", ""))[:16].replace("T", " "),
+                    "原文链接": r.get("url", ""),
+                    "研判摘要": str(r.get("assessment", ""))[:500],
+                })
+            pd.DataFrame(lrows).to_excel(writer, sheet_name="判断台账", index=False)
+
+        # 简单列宽调整
+        for sheet_name, ws in writer.sheets.items():
+            for col in ws.columns:
+                max_len = 0
+                col_letter = col[0].column_letter
+                for cell in col:
+                    val = str(cell.value or "")
+                    max_len = max(max_len, min(60, len(val)))
+                ws.column_dimensions[col_letter].width = max(12, max_len + 2)
+
     return buf.getvalue()
