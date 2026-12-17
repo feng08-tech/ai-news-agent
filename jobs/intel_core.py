@@ -1,8 +1,7 @@
 import os, re, io, json, math, time, html, hashlib, urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
-from collections import Counter
-import requests, pandas as pd, trafilatura, plotly.graph_objects as go
+import requests, pandas as pd, trafilatura
 from openai import OpenAI
 from fastembed import TextEmbedding
 from docx import Document
@@ -27,10 +26,8 @@ def init_runtime():
     domain = url.replace("https://", "").replace("http://", "").split("/")[0] if url else ""
     BASE_URL = f"https://{domain}/rest/v1" if domain else ""
     HEADERS = {
-        "apikey": key,
-        "Authorization": f"Bearer {key}",
-        "Content-Type": "application/json",
-        "Prefer": "return=representation"
+        "apikey": key, "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json", "Prefer": "return=representation"
     }
 
 def stable_key(text):
@@ -300,7 +297,7 @@ def fetch_japan_comprehensive():
                 seen.add(k); merged.append(a)
     return merged
 
-# ================= 航母/舰艇/装备位置坐标库 =================
+# ================= 地图坐标库与推断 =================
 MIL_LOCATION_COORDS = {
     "南海": ("南海", 12.0, 114.0), "south china sea": ("南海", 12.0, 114.0),
     "东海": ("东海", 28.0, 125.0), "east china sea": ("东海", 28.0, 125.0),
@@ -324,7 +321,7 @@ MIL_LOCATION_COORDS = {
     "釜山": ("釜山", 35.18, 129.07), "busan": ("釜山", 35.18, 129.07),
     "新加坡": ("新加坡", 1.35, 103.82), "singapore": ("新加坡", 1.35, 103.82),
     "马六甲海峡": ("马六甲海峡", 2.5, 101.0), "malacca": ("马六甲海峡", 2.5, 101.0),
-    "关岛附近": ("关岛附近", 13.5, 144.8), "菲律宾": ("菲律宾", 12.9, 121.8),
+    "菲律宾": ("菲律宾", 12.9, 121.8), "philippines": ("菲律宾", 12.9, 121.8),
     "印度洋": ("印度洋", -10.0, 75.0), "indian ocean": ("印度洋", -10.0, 75.0),
     "阿拉伯海": ("阿拉伯海", 15.0, 65.0), "arabian sea": ("阿拉伯海", 15.0, 65.0),
     "台湾": ("台湾", 23.7, 121.0), "taiwan": ("台湾", 23.7, 121.0),
@@ -347,7 +344,6 @@ MIL_LOCATION_COORDS = {
     "印度": ("印度", 21.0, 78.0), "india": ("印度", 21.0, 78.0),
     "巴基斯坦": ("巴基斯坦", 30.0, 70.0), "pakistan": ("巴基斯坦", 30.0, 70.0),
     "澳大利亚": ("澳大利亚", -25.0, 134.0), "australia": ("澳大利亚", -25.0, 134.0),
-    "关岛/西太": ("关岛/西太", 15.0, 140.0),
 }
 
 def infer_mil_location(title, summary=""):
@@ -380,6 +376,30 @@ def infer_equip_name(title):
         m = re.search(p, t)
         if m: return m.group(1).strip()
     return infer_equip_type(t)
+
+def build_mil_map_items(items):
+    rows = []
+    for it in items:
+        lat = it.get("mil_lat")
+        lon = it.get("mil_lon")
+        loc = it.get("mil_location") or ""
+        if lat is None or lon is None or (abs(float(lat)) < 0.01 and abs(float(lon)) < 0.01):
+            lname, llat, llon = infer_mil_location(it.get("title_zh") or it.get("title", ""), it.get("summary", ""))
+            lat, lon, loc = llat, llon, loc or lname
+        lat, lon = float(lat), float(lon)
+        if abs(lat) < 0.01 and abs(lon) < 0.01:
+            continue
+        rows.append({
+            "title": it.get("title_zh") or it.get("title", ""),
+            "equip_type": it.get("mil_equip_type") or infer_equip_type(it.get("title", "")),
+            "equip_name": it.get("mil_equip_name") or infer_equip_name(it.get("title", "")),
+            "location": loc, "lat": lat, "lon": lon,
+            "next_move": it.get("mil_next_move") or "",
+            "target": it.get("mil_target") or "",
+            "summary": it.get("summary", ""), "source": it.get("source", ""),
+            "time": str(it.get("published_at") or "")[:16], "url": it.get("url", "")
+        })
+    return rows
 
 def infer_tags(title, is_cn=True):
     text = str(title).lower()
@@ -680,41 +700,6 @@ def cluster_news(items, max_clusters=10):
         if not placed: clusters.append({"items": [it], "ents": set(ents)})
     clusters.sort(key=lambda c: len(c["items"]), reverse=True)
     return clusters[:max_clusters]
-
-# ================= 地图数据构建：航母/装备当前位置 + 预测下一步 =================
-def build_mil_map_items(items):
-    rows = []
-    for it in items:
-        lat = it.get("mil_lat")
-        lon = it.get("mil_lon")
-        loc = it.get("mil_location") or ""
-        if (lat is None or lon is None or (abs(float(lat)) < 0.01 and abs(float(lon)) < 0.01)):
-            lname, llat, llon = infer_mil_location(it.get("title_zh") or it.get("title", ""), it.get("summary", ""))
-            lat, lon, loc = llat, llon, loc or lname
-        lat, lon = float(lat), float(lon)
-        if abs(lat) < 0.01 and abs(lon) < 0.01:
-            continue
-        rows.append({
-            "title": it.get("title_zh") or it.get("title", ""),
-            "equip_type": it.get("mil_equip_type") or infer_equip_type(it.get("title", "")),
-            "equip_name": it.get("mil_equip_name") or infer_equip_name(it.get("title", "")),
-            "location": loc,
-            "lat": lat,
-            "lon": lon,
-            "next_move": it.get("mil_next_move") or "",
-            "target": it.get("mil_target") or "",
-            "summary": it.get("summary", ""),
-            "source": it.get("source", ""),
-            "time": str(it.get("published_at") or "")[:16],
-            "url": it.get("url", "")
-        })
-    return rows
-
-def build_map_df(items):
-    return pd.DataFrame(build_mil_map_items(items))
-
-def build_entity_graph(items):
-    return None
 
 def generate_deep_daily_report(news_list, scope="🌍 全球+国内综合"):
     if not news_list: return "⚠️ 无数据。"
