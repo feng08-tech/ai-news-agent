@@ -121,6 +121,17 @@ NON_MIL_RE = re.compile(
 BAD_EQUIP_TYPES = {"", "其他", "无", "未知", "综合", "其他装备", "N/A", "null", "None"}
 
 
+def detect_equip_type(it):
+    eq = str(it.get("mil_equip_type") or "").strip()
+    if eq and eq not in BAD_EQUIP_TYPES:
+        return eq
+    txt = f"{it.get('title', '')} {it.get('title_zh', '')} {it.get('summary', '')}"
+    for k in ["航母", "核潜艇", "潜艇", "驱逐舰", "护卫舰", "舰艇", "战机", "轰炸机", "导弹", "军演", "调动"]:
+        if k in txt:
+            return k
+    return "装备调动"
+
+
 def is_mil_item(it):
     """严格判断是否属于『装备/调动』类情报，排除人事任免与非军事地点误标。"""
     if not isinstance(it, dict):
@@ -146,15 +157,25 @@ def is_mil_item(it):
     # 3. 必须有明确军事装备/调动关键词，或者合法装备类型
     has_mil_kw = bool(MIL_KEYWORDS_RE.search(all_txt))
 
-    # topic_tag 单独命中不算数，必须有真实装备类型或军事关键词
     if it.get("topic_tag") == "军事装备与调动" and (has_valid_equip_type or has_mil_kw):
         return True
 
     if has_valid_equip_type and has_mil_kw:
         return True
 
-    # 仅标题有军事装备/调动关键词也收录（避免部分条目未打标）
     return bool(MIL_KEYWORDS_RE.search(title_txt))
+
+
+def short_equip_label(it, fallback=""):
+    """从具体新闻标题提取装备/事件简称，避免地图和表格只显示'导弹|导弹'。"""
+    zh = str(it.get("title_zh") or it.get("title") or "").strip()
+    if zh:
+        # 去掉来源后缀
+        zh = re.sub(r"[-_—|｜].*$", "", zh).strip()
+        if len(zh) > 22:
+            return zh[:22] + "…"
+        return zh
+    return fallback or detect_equip_type(it)
 
 
 # ================= 数据加载缓存 + 容错 =================
@@ -263,19 +284,21 @@ def render_card(it, prefix="item", show_sim=False, zh_title=None):
             st.caption(f"原文：{raw}")
         badges = f'<span class="badge {src_info["css"]}">{src_info["label"]} · {src_info["media"]}</span><span class="badge badge-low">来源：{src}</span>'
         if mil_flag:
-            eq_type = str(it.get("mil_equip_type") or "").strip()
-            if eq_type and eq_type not in BAD_EQUIP_TYPES:
-                badges += f'<span class="badge badge-mid">装备：{eq_type}</span>'
+            eq_type = detect_equip_type(it)
+            badges += f'<span class="badge badge-mid">装备：{eq_type}</span>'
             if it.get("mil_location"):
                 badges += f'<span class="badge badge-low">位置：{it.get("mil_location")}</span>'
         if show_sim and it.get("similarity") is not None:
             badges += f'<span class="badge badge-high">匹配 {float(it["similarity"])*100:.1f}%</span>'
         st.markdown(badges, unsafe_allow_html=True)
         st.caption(f"🕒 {pub or '未知'}")
-        if mil_flag and it.get("mil_next_move"):
-            st.warning(f"🧭 **下一步预测：** {it['mil_next_move']} | 🎯 **针对目标：** {it.get('mil_target', '待研判')}")
+        if mil_flag:
+            loc = it.get("mil_location") or "待研判"
+            nxt = it.get("mil_next_move") or "待研判"
+            tgt = it.get("mil_target") or "待研判"
+            st.warning(f"📍 **当前位置：** {loc} | 🧭 **下一步去向：** {nxt} | 🎯 **针对目标：** {tgt}")
         if it.get("summary"):
-            st.info(f"🤖 **摘要：** {it['summary']}")
+            st.info(f"🤖 **分析判断：** {it['summary']}")
         if ents:
             st.markdown("".join([f'<span class="tag-entity">{e.get("text")}({e.get("label")})</span>' for e in ents[:10]]), unsafe_allow_html=True)
         c1, c2, c3, c4 = st.columns(4)
@@ -285,7 +308,7 @@ def render_card(it, prefix="item", show_sim=False, zh_title=None):
         ak = f"assess_{k}"
         with c2:
             if st.button("🧠 智能研判", key=f"btn_a_{k}", width="stretch", type="primary") and consume_llm():
-                with st.spinner("正在研判并预测下一步动向与针对目标..."):
+                with st.spinner("正在研判当前位置、下一步去向与针对目标..."):
                     txt, _ = core.fetch_article_content_with_cache(url, raw)
                     st.session_state[ak] = core.generate_smart_assessment(raw, txt or it.get("summary", ""), src, url)
         with c3:
@@ -344,113 +367,147 @@ def render_paged(items, prefix, show_sim=False, page_key=None, export_title="专
 
 
 def render_mil_map(items):
-    # 二次严格过滤，防止“装备：其他 / 位置：重庆市”这类脏条目进入地图
+    """全球装备当前位置地图 + 当前位置/下一步去向/分析判断表。"""
     clean_items = [it for it in items if is_mil_item(it)]
-    rows = core.build_mil_map_items(clean_items) if clean_items else []
-    rows = [
-        r for r in rows
-        if str(r.get("equip_type") or "").strip() not in BAD_EQUIP_TYPES
-        and (str(r.get("equip_name") or "").strip() or str(r.get("location") or "").strip())
-    ]
-    if not rows:
-        st.info("暂无可定位的航母/舰艇/潜艇/战机/导弹坐标数据，请先抓取装备调动情报。")
+    if not clean_items:
+        st.info("暂无有效装备调动情报，请先抓取。")
         return
-    df = pd.DataFrame(rows)
+
+    rows = core.build_mil_map_items(clean_items) or []
+
+    # 建立 标题/URL -> 原始情报 映射，用于补充具体装备名、位置和下一步判断
+    by_title = {}
+    for it in clean_items:
+        for key in [it.get("title"), it.get("title_zh"), it.get("url")]:
+            if key:
+                by_title[str(key).strip()] = it
+
+    enriched = []
+    used_titles = set()
+    for idx, r in enumerate(rows):
+        r_title = str(r.get("title") or "").strip()
+        it = by_title.get(r_title)
+        if not it and idx < len(clean_items):
+            # 按顺序兜底匹配尚未使用的条目
+            for cand in clean_items:
+                ck = str(cand.get("title") or "")
+                if ck not in used_titles:
+                    it = cand
+                    break
+        if it:
+            used_titles.add(str(it.get("title") or ""))
+        eq_type = str(r.get("equip_type") or "").strip()
+        if eq_type in BAD_EQUIP_TYPES:
+            eq_type = detect_equip_type(it) if it else "装备调动"
+
+        equip_name = short_equip_label(it, str(r.get("equip_name") or eq_type)) if it else str(r.get("equip_name") or eq_type)
+        location = (it.get("mil_location") if it else None) or r.get("location") or "待研判"
+        next_move = (it.get("mil_next_move") if it else None) or "待智能研判"
+        target = (it.get("mil_target") if it else None) or "待研判"
+        analysis = (it.get("summary") if it else None) or str(r.get("title") or "待研判")
+
+        # 轻微错开同国质心坐标，避免日本多艘舰艇完全重叠成一个点
+        lat = float(r.get("lat") or 0)
+        lon = float(r.get("lon") or 0)
+        if lat or lon:
+            lat += ((idx % 5) - 2) * 0.35
+            lon += ((idx % 3) - 1) * 0.35
+
+        enriched.append({
+            "equip_type": eq_type,
+            "equip_label": equip_name,
+            "title": str(r.get("title") or (it.get("title_zh") if it else "") or equip_name),
+            "location": location,
+            "lat": lat,
+            "lon": lon,
+            "next_move": next_move,
+            "target": target,
+            "analysis": analysis,
+            "time": str((it.get("published_at") if it else "") or r.get("time") or "")[:16],
+            "source": str((it.get("source") if it else "") or r.get("source") or ""),
+        })
+
+    if not enriched:
+        st.info("暂无可定位的装备坐标数据。")
+        return
+
+    df = pd.DataFrame(enriched)
     type_colors = {"航母": "#dc2626", "舰艇": "#2563eb", "潜艇": "#7c3aed", "战机": "#f59e0b", "导弹": "#db2777", "部队/调动": "#059669"}
     fig = px.scatter_geo(
-        df, lat="lat", lon="lon", text="equip_name", hover_name="title",
+        df, lat="lat", lon="lon", text="equip_label", hover_name="title",
         color="equip_type", color_discrete_map=type_colors, projection="natural earth"
     )
     fig.update_traces(marker=dict(size=13, line=dict(width=1, color="#ffffff")))
     fig.update_layout(
-        height=520, margin=dict(l=0, r=0, t=30, b=0),
-        title=dict(text="全球装备与调动态势", font=dict(size=16, color="#1e293b")),
+        height=540, margin=dict(l=0, r=0, t=30, b=0),
+        title=dict(text="全球装备当前位置与调动分布", font=dict(size=16, color="#1e293b")),
         geo=dict(bgcolor="rgba(0,0,0,0)", showland=True, landcolor="#e2e8f0",
                  showocean=True, oceancolor="#f8fafc", showcountries=True,
                  countrycolor="#cbd5e1", showcoastlines=True, coastlinecolor="#94a3b8", showframe=False),
         paper_bgcolor="rgba(0,0,0,0)", font=dict(color="#334155")
     )
-    st.plotly_chart(fig, width="stretch", key=f"mil_map_{core.stable_key(str([r.get('equip_name','') for r in rows[:3]]))}")
-    st.markdown("**📋 装备当前位置与下一步预测明细**")
-    show_df = df[["equip_type", "equip_name", "location", "lat", "lon", "next_move", "target", "time", "source"]].rename(columns={
-        "equip_type": "类型", "equip_name": "装备", "location": "当前位置", "lat": "纬度", "lon": "经度",
-        "next_move": "下一步预测", "target": "针对目标", "time": "时间", "source": "来源"
+    st.plotly_chart(fig, width="stretch", key=f"mil_map_{core.stable_key(str([r['equip_label'] for r in enriched[:3]]))}")
+
+    st.markdown("**📋 全球装备：当前位置 · 下一步去向 · 分析判断**")
+    show_df = df[["equip_type", "equip_label", "location", "next_move", "target", "analysis", "time", "source"]].rename(columns={
+        "equip_type": "类型",
+        "equip_label": "装备/事件",
+        "location": "当前位置",
+        "next_move": "下一步去向（预测）",
+        "target": "针对目标",
+        "analysis": "准确分析判断",
+        "time": "时间",
+        "source": "来源",
     })
     st.dataframe(show_df, width="stretch", hide_index=True)
 
 
 def render_mil_deep_report(mil_items):
-    """装备与调动专属深度内参区：与「全球情报分析」内参同款风格和结构。"""
+    """装备与调动专用研判：不要三个无用的政经分类，只聚焦当前位置、下一步去向、针对目标与准确分析判断。"""
     clean_items = [it for it in mil_items if is_mil_item(it)]
     if not clean_items:
         return
 
     with st.container(border=True):
-        st.markdown("### 🧭 装备与调动深度内参")
-
-        scope = st.radio(
-            "分析范围",
-            ["🌍 全球+国内综合", "🌍 全球军政与地缘战略", "🇨🇳 国内政经与战略动态"],
-            horizontal=True,
-            key="mil_analysis_scope"
-        )
+        st.markdown("### 🧭 全球装备当前位置与调度研判")
+        st.caption("只基于航母/舰艇/潜艇/战机/导弹等装备调动情报，分析：现在在哪 → 下一步去哪 → 针对谁 → 如何判断。")
 
         c1, c2 = st.columns(2)
         with c1:
-            if st.button("🧠 生成/更新装备调动内参", type="primary", width="stretch", key="btn_gen_mil_report") and consume_llm():
-                with st.spinner("正在生成装备与调动深度内参..."):
-                    st.session_state["mil_deep_report"] = core.generate_deep_daily_report(clean_items, scope)
+            if st.button("🧠 生成/更新全球装备调度研判", type="primary", width="stretch", key="btn_gen_mil_report") and consume_llm():
+                with st.spinner("正在研判全球装备当前位置、下一步去向与针对目标..."):
+                    st.session_state["mil_deep_report"] = core.generate_deep_daily_report(
+                        clean_items,
+                        "全球装备当前位置、下一步去向、针对目标与准确分析判断"
+                    )
         with c2:
             if not READONLY and st.session_state.get("mil_deep_report") and st.button("📥 保存历史库", width="stretch", key="btn_save_mil_report"):
-                core.save_deep_report_to_history(st.session_state["mil_deep_report"], scope)
+                core.save_deep_report_to_history(st.session_state["mil_deep_report"], "装备当前位置与调度研判")
                 st.success("已保存")
                 st.rerun()
 
         rep = st.session_state.get("mil_deep_report")
         if rep:
             st.download_button(
-                "📥 分析 Markdown",
-                core.make_brief_markdown("装备与调动内参", clean_items, rep),
+                "📥 装备调度研判 Markdown",
+                core.make_brief_markdown("全球装备当前位置与调度研判", clean_items, rep),
                 "mil_deep_report.md",
                 width="stretch",
                 key="dl_md_mil_report"
             )
             st.download_button(
-                "📄 分析 Word",
-                core.make_docx_bytes("装备与调动内参", clean_items, rep),
+                "📄 装备调度研判 Word",
+                core.make_docx_bytes("全球装备当前位置与调度研判", clean_items, rep),
                 "mil_deep_report.docx",
                 width="stretch",
                 key="dl_docx_mil_report"
             )
-            render_formal(clean_items[:30], "装备与调动内参", rep, key_prefix="mil_report_formal")
+            render_formal(clean_items[:30], "全球装备当前位置与调度研判", rep, key_prefix="mil_report_formal")
             st.markdown(rep)
             render_conf(rep)
 
-        with st.expander("📊 趋势 / 主题分布 / 区域分布", expanded=False):
-            dates = [core.item_time(it).date() for it in clean_items if core.item_time(it)]
-            if dates:
-                tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
-                st.plotly_chart(px.area(tdf, x="date", y="数量", title="装备情报趋势"), width="stretch")
 
-            topic_counts, region_counts = {}, {}
-            for it in clean_items:
-                tt = it.get("topic_tag") or it.get("category") or "综合情报"
-                rt = it.get("region_tag") or it.get("region") or "全球"
-                topic_counts[tt] = topic_counts.get(tt, 0) + 1
-                region_counts[rt] = region_counts.get(rt, 0) + 1
-
-            col_t, col_r = st.columns(2)
-            with col_t:
-                tpdf = pd.DataFrame([{"主题": k, "数量": v} for k, v in sorted(topic_counts.items(), key=lambda x: -x[1])[:10]])
-                if not tpdf.empty:
-                    st.plotly_chart(px.bar(tpdf, x="数量", y="主题", orientation="h", title="装备主题分布"), width="stretch")
-            with col_r:
-                rpdf = pd.DataFrame([{"区域": k, "数量": v} for k, v in sorted(region_counts.items(), key=lambda x: -x[1])[:10]])
-                if not rpdf.empty:
-                    st.plotly_chart(px.bar(rpdf, x="数量", y="区域", orientation="h", title="装备区域分布"), width="stretch")
-
-
-st.markdown('<div class="hero-title">🌍 全球政军情报指挥中心</div><div class="hero-sub">情报大屏 · 事件分析 · 日本动态 · 重点追踪 · 装备调动地图与内参 · 检索与AI · 管理审计</div>', unsafe_allow_html=True)
+st.markdown('<div class="hero-title">🌍 全球政军情报指挥中心</div><div class="hero-sub">情报大屏 · 事件分析 · 日本动态 · 重点追踪 · 装备当前位置与调度研判 · 检索与AI · 管理审计</div>', unsafe_allow_html=True)
 
 # ================= 平铺模块风格（12 个模块） =================
 MODULES = [
@@ -497,7 +554,7 @@ if module == "📊 情报大屏":
 # ---------------- 2. 📈 全球情报分析（当前事件分析，排除装备调动） ----------------
 elif module == "📈 全球情报分析":
     st.subheader("📈 全球情报分析（当前事件分析）")
-    st.caption("本模块聚焦当前发生的事件分析（政经/地缘/安全/科技/人事等），已排除装备调动内容；装备地图与调度内参请前往「🛳️ 装备与调动」。")
+    st.caption("本模块聚焦当前发生的事件分析（政经/地缘/安全/科技/人事等），已排除装备调动内容；装备地图与调度研判请前往「🛳️ 装备与调动」。")
 
     filtered = core.apply_filters(all_data, filter_days, selected_sources, min_rank, sort_by)
     event_filtered = [it for it in filtered if not is_mil_item(it)]
@@ -623,10 +680,10 @@ elif module == "🎯 重点追踪":
             if tk in st.session_state:
                 render_paged(st.session_state[tk], tk, export_title=title)
 
-# ---------------- 5. 🛳️ 装备与调动（地图 + 同款内参 + 明细） ----------------
+# ---------------- 5. 🛳️ 装备与调动（只聚焦当前位置、下一步去向、准确分析判断） ----------------
 elif module == "🛳️ 装备与调动":
-    st.subheader("🛳️ 全球航母 / 舰艇 / 导弹 / 战机与军事装备调动")
-    st.caption("地图 + 当前位置 + 下一步预测 + 针对目标 + 深度内参。仅收录航母/舰艇/潜艇/战机/导弹/部队调动，已剔除地方人事/政务误标。")
+    st.subheader("🛳️ 全球装备当前位置与调度研判")
+    st.caption("航母/舰艇/潜艇/战机/导弹现在在哪 · 下一步去哪 · 针对谁 · 准确分析判断。已剔除地方人事/政务误标，不显示无用的政经分类。")
 
     if st.button("🔄 立即抓取全球军事装备与调动最新情报", type="primary", width="stretch", key="btn_fetch_mil"):
         with st.spinner("正在抓取全球航母/舰艇/导弹/战机/装备调动..."):
@@ -635,7 +692,6 @@ elif module == "🛳️ 装备与调动":
 
     filtered_all = core.apply_filters(all_data, filter_days, selected_sources, min_rank, sort_by)
 
-    # 读取历史抓取时也二次过滤，清掉缓存里的“装备：其他/统计局”脏数据
     live_items = [it for it in (st.session_state.get("mil_live") or []) if is_mil_item(it)]
     db_mil = [it for it in filtered_all if is_mil_item(it)]
 
@@ -643,7 +699,7 @@ elif module == "🛳️ 装备与调动":
 
     if active:
         render_mil_map(active[:30])
-        render_mil_deep_report(active)
+        render_mil_deep_report(active[:30])
 
     if live_items:
         st.success(f"实时抓取到 {len(live_items)} 条装备与调动情报")
