@@ -1,6 +1,10 @@
-import os, sys, time, urllib.parse
+import os
+import sys
+import time
+import urllib.parse
 from datetime import datetime
 from jobs import intel_core as core
+
 
 def main():
     core.init_runtime()
@@ -18,30 +22,48 @@ def main():
     for q, is_cn, src in queries:
         for a in core.fetch_google_rss(q, is_cn=is_cn, max_records=6, source_name=src):
             k = str(a.get("url") or a.get("title")).strip()
-            if k and k not in merged: merged[k] = a
+            if k and k not in merged:
+                merged[k] = a
         time.sleep(1)
+
     articles = list(merged.values())[:40]
     print(f"📦 抓取去重后 {len(articles)} 条", flush=True)
 
     inserted = 0
     for art in articles:
         title = art.get("title", "")
-        if not title: continue
+        if not title:
+            continue
         try:
             r = core.SESSION.get(f"{core.BASE_URL}/news?title=eq.{urllib.parse.quote(title)}", headers=core.HEADERS, timeout=10)
-            if r.status_code == 200 and r.json(): continue
-        except Exception: pass
-        try: embedding = list(model.embed([title]))[0].tolist()
-        except Exception: continue
+            if r.status_code == 200 and r.json():
+                continue
+        except Exception:
+            pass
+        try:
+            embedding = list(model.embed([title]))[0].tolist()
+        except Exception:
+            continue
 
         is_cn = art.get("lang", "").startswith("zh")
         summary, entities, topic_tag, region_tag, title_zh, mil_info = core.analyze_with_ai(title, is_cn)
 
-        payload = {"title": title, "title_zh": title_zh, "content": title, "embedding": embedding,
-                   "summary": summary, "entities": entities, "source": art.get("source", "Google News"),
-                   "url": art.get("url", ""), "lang": art.get("lang", ""), "region": art.get("region", ""),
-                   "published_at": art.get("published_at", ""), "topic_tag": topic_tag, "region_tag": region_tag,
-                   **mil_info}
+        payload = {
+            "title": title,
+            "title_zh": title_zh,
+            "content": title,
+            "embedding": embedding,
+            "summary": summary,
+            "entities": entities,
+            "source": art.get("source", "Google News"),
+            "url": art.get("url", ""),
+            "lang": art.get("lang", ""),
+            "region": art.get("region", ""),
+            "published_at": art.get("published_at", ""),
+            "topic_tag": topic_tag,
+            "region_tag": region_tag,
+            **mil_info
+        }
         try:
             r = core.SESSION.post(f"{core.BASE_URL}/news", headers=core.HEADERS, json=payload, timeout=12)
             if r.status_code in [200, 201]:
@@ -80,9 +102,11 @@ def main():
         lines = [f"### 🔔 判断台账到期 ({datetime.now().strftime('%Y-%m-%d')})"] + [f"- {r.get('title','')[:60]}（{r.get('confidence','')}）" for r in due[:5]] + [f"\n[打开台账]({core.SITE_URL})"]
         core.send_to_wecom("\n".join(lines))
         for r in due[:5]:
-            if r.get("id"): core.mark_ledger_notified(r["id"])
+            if r.get("id"):
+                core.mark_ledger_notified(r["id"])
 
     print("✅ 流水线执行完毕", flush=True)
+
 
 if __name__ == "__main__":
     try:
