@@ -265,7 +265,6 @@ def render_mil_map(items):
         st.info("暂无可定位的装备/航母/舰艇坐标数据，请先抓取装备调动情报。")
         return
     df = pd.DataFrame(rows)
-    st.markdown("#### 🛳️ 全球装备与调动态势")
     type_colors = {"航母": "#dc2626", "舰艇": "#2563eb", "潜艇": "#7c3aed", "战机": "#f59e0b", "导弹": "#db2777", "部队/调动": "#059669"}
     fig = px.scatter_geo(
         df, lat="lat", lon="lon", text="equip_name", hover_name="title",
@@ -274,7 +273,7 @@ def render_mil_map(items):
     fig.update_traces(marker=dict(size=13, line=dict(width=1, color="#ffffff")))
     fig.update_layout(
         height=520, margin=dict(l=0, r=0, t=30, b=0),
-        title=dict(text="🛳️ 全球装备与调动态势", font=dict(size=16, color="#1e293b")),
+        title=dict(text="全球装备与调动态势", font=dict(size=16, color="#1e293b")),
         geo=dict(bgcolor="rgba(0,0,0,0)", showland=True, landcolor="#e2e8f0",
                  showocean=True, oceancolor="#f8fafc", showcountries=True,
                  countrycolor="#cbd5e1", showcoastlines=True, coastlinecolor="#94a3b8", showframe=False),
@@ -297,45 +296,76 @@ nav = st.radio("导航", NAV, horizontal=True, key="main_nav", label_visibility=
 if nav == "📊 情报大屏":
     filtered = core.apply_filters(all_data, filter_days, selected_sources, min_rank, sort_by)
 
-    # ================= 第一个框：恢复之前的【全球情报分析】 =================
+    # ================= 第一个框：真正的【全球情报分析】 =================
     with st.container(border=True):
-        st.subheader("📈 全球情报分析大屏")
-        if filtered:
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("筛选情报数", len(filtered))
-            c2.metric("总库", len(all_data))
-            today_str = datetime.now().strftime("%Y-%m-%d")
-            c3.metric("今日新增", sum(1 for x in filtered if today_str in str(x.get("published_at", ""))))
-            c4.metric("覆盖信源", len({str(x.get("source", "")) for x in filtered if x.get("source")}))
-
-            dates = [core.item_time(it).date() for it in filtered if core.item_time(it)]
-            if dates:
-                tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
-                st.plotly_chart(px.area(tdf, x="date", y="数量", title="全球情报趋势"), use_container_width=True)
-
-            topic_counts = {}
-            region_counts = {}
-            for it in filtered:
-                tt = it.get("topic_tag") or it.get("category") or "综合情报"
-                rt = it.get("region_tag") or it.get("region") or "全球"
-                topic_counts[tt] = topic_counts.get(tt, 0) + 1
-                region_counts[rt] = region_counts.get(rt, 0) + 1
-
-            col_t, col_r = st.columns(2)
-            with col_t:
-                tpdf = pd.DataFrame([{"主题": k, "数量": v} for k, v in sorted(topic_counts.items(), key=lambda x: -x[1])[:10]])
-                if not tpdf.empty:
-                    st.plotly_chart(px.bar(tpdf, x="数量", y="主题", orientation="h", title="情报主题分布"), use_container_width=True)
-            with col_r:
-                rpdf = pd.DataFrame([{"区域": k, "数量": v} for k, v in sorted(region_counts.items(), key=lambda x: -x[1])[:10]])
-                if not rpdf.empty:
-                    st.plotly_chart(px.bar(rpdf, x="数量", y="区域", orientation="h", title="情报区域分布"), use_container_width=True)
-        else:
+        st.subheader("📈 全球情报分析")
+        if not filtered:
             st.info("当前筛选条件下暂无情报数据。")
+        else:
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            today_new = sum(1 for x in filtered if today_str in str(x.get("published_at", "")))
+            src_cnt = len({str(x.get("source", "")) for x in filtered if x.get("source")})
+            st.caption(f"共 {len(filtered)} 条情报 | 今日新增 {today_new} | 覆盖信源 {src_cnt}")
 
-    # ================= 第二个独立框：单独放【航母/舰艇/导弹/战机与装备调动】 =================
+            # 1. 全球情报分析研判报告
+            scope = st.radio(
+                "分析范围",
+                ["🌍 全球+国内综合", "🌍 全球军政与地缘战略", "🇨🇳 国内政经与战略动态"],
+                horizontal=True,
+                key="global_analysis_scope"
+            )
+            c1, c2 = st.columns(2)
+            with c1:
+                if st.button("🧠 生成/更新全球情报分析", type="primary", use_container_width=True) and consume_llm():
+                    with st.spinner("正在生成全球情报分析..."):
+                        st.session_state["deep_report"] = core.generate_deep_daily_report(filtered, scope)
+            with c2:
+                if not READONLY and st.session_state.get("deep_report") and st.button("📥 保存历史库", use_container_width=True):
+                    core.save_deep_report_to_history(st.session_state["deep_report"], scope)
+                    st.success("已保存")
+                    st.rerun()
+
+            rep = st.session_state.get("deep_report") or (internals[0].get("summary") if internals else "")
+            if rep:
+                st.markdown("#### 🧭 全球情报分析研判")
+                st.download_button("📥 分析 Markdown", core.make_brief_markdown("全球情报分析", filtered, rep), "global_intel.md", use_container_width=True)
+                st.download_button("📄 分析 Word", core.make_docx_bytes("全球情报分析", filtered, rep), "global_intel.docx", use_container_width=True)
+                render_formal(filtered[:30], "全球情报分析", rep)
+                st.markdown(rep)
+                render_conf(rep)
+
+            # 2. 趋势与分布（辅助，默认折叠）
+            with st.expander("📊 全球情报趋势 / 主题分布 / 区域分布", expanded=False):
+                dates = [core.item_time(it).date() for it in filtered if core.item_time(it)]
+                if dates:
+                    tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
+                    st.plotly_chart(px.area(tdf, x="date", y="数量", title="全球情报趋势"), use_container_width=True)
+
+                topic_counts, region_counts = {}, {}
+                for it in filtered:
+                    tt = it.get("topic_tag") or it.get("category") or "综合情报"
+                    rt = it.get("region_tag") or it.get("region") or "全球"
+                    topic_counts[tt] = topic_counts.get(tt, 0) + 1
+                    region_counts[rt] = region_counts.get(rt, 0) + 1
+
+                col_t, col_r = st.columns(2)
+                with col_t:
+                    tpdf = pd.DataFrame([{"主题": k, "数量": v} for k, v in sorted(topic_counts.items(), key=lambda x: -x[1])[:10]])
+                    if not tpdf.empty:
+                        st.plotly_chart(px.bar(tpdf, x="数量", y="主题", orientation="h", title="情报主题分布"), use_container_width=True)
+                with col_r:
+                    rpdf = pd.DataFrame([{"区域": k, "数量": v} for k, v in sorted(region_counts.items(), key=lambda x: -x[1])[:10]])
+                    if not rpdf.empty:
+                        st.plotly_chart(px.bar(rpdf, x="数量", y="区域", orientation="h", title="情报区域分布"), use_container_width=True)
+
+            # 3. 全球情报分析明细列表（带智能研判/多源验证/台账）
+            st.markdown("#### 📋 全球情报分析明细")
+            render_paged(filtered, "global_intel", export_title="全球情报分析")
+
+    # ================= 第二个独立框：单独放【航母/舰艇/导弹/战机】 =================
     with st.container(border=True):
         st.subheader("🗺️ 全球航母 / 舰艇 / 导弹 / 战机位置与下一步预测地图")
+
         mil_filtered = [
             x for x in filtered
             if x.get("topic_tag") == "军事装备与调动"
@@ -359,27 +389,7 @@ if nav == "📊 情报大屏":
         render_mil_map(mil_filtered[:30])
 
     st.divider()
-    tab1, tab2 = st.tabs(["📄 每日深度内参", "⚡ 国内快讯"])
-    with tab1:
-        scope = st.radio("范围", ["🌍 全球+国内综合", "🌍 全球军政与地缘战略", "🇨🇳 国内政经与战略动态"], horizontal=True)
-        c1, c2 = st.columns(2)
-        with c1:
-            if st.button("🧠 生成/更新今日内参（含当前位置与下一步预测）", type="primary", use_container_width=True) and consume_llm():
-                with st.spinner("生成内参..."):
-                    st.session_state["deep_report"] = core.generate_deep_daily_report(filtered, scope)
-        with c2:
-            if not READONLY and st.session_state.get("deep_report") and st.button("📥 保存历史库", use_container_width=True):
-                core.save_deep_report_to_history(st.session_state["deep_report"], scope)
-                st.success("已保存")
-                st.rerun()
-        rep = st.session_state.get("deep_report") or (internals[0].get("summary") if internals else "")
-        if rep:
-            st.download_button("📥 内参 Markdown", core.make_brief_markdown("深度内参", filtered, rep), "daily.md", use_container_width=True)
-            st.download_button("📄 内参 Word", core.make_docx_bytes("深度内参", filtered, rep), "daily.docx", use_container_width=True)
-            render_formal(filtered[:30], "深度内参", rep)
-            st.markdown(rep)
-            render_conf(rep)
-    with tab2:
+    with st.expander("⚡ 国内快讯", expanded=False):
         if st.button("🔄 抓取国内快讯", type="primary", use_container_width=True):
             st.session_state["dom_data"] = core.fetch_domestic_news_now()
         if st.session_state.get("dom_data"):
