@@ -153,18 +153,30 @@ def render_conf(text):
         st.markdown("".join(b), unsafe_allow_html=True)
 
 
-def render_formal(items, title, report=""):
+def render_formal(items, title, report="", key_prefix=None):
     if not items:
         return
     hc = core.make_formal_html_report(title, items[:30], report or "")
+    tk = key_prefix or core.stable_key(f"{title}|{report[:20]}")
     c1, c2 = st.columns(2)
     with c1:
-        st.download_button("🌐 下载正式 HTML", data=hc.encode("utf-8"), file_name=f"report_{core.stable_key(title)}.html", mime="text/html", use_container_width=True)
+        st.download_button(
+            "🌐 下载正式 HTML",
+            data=hc.encode("utf-8"),
+            file_name=f"report_{core.stable_key(title)}.html",
+            mime="text/html",
+            use_container_width=True,
+            key=f"dl_html_{tk}",
+        )
     with c2:
-        if st.button("👁️ 预览正式 HTML", key=f"prev_html_{core.stable_key(title)}", use_container_width=True):
-            st.session_state[f"html_{core.stable_key(title)}"] = hc
-    if f"html_{core.stable_key(title)}" in st.session_state:
-        components.html(st.session_state[f"html_{core.stable_key(title)}"], height=650, scrolling=True)
+        if st.button(
+            "👁️ 预览正式 HTML",
+            key=f"prev_html_btn_{tk}",
+            use_container_width=True,
+        ):
+            st.session_state[f"html_{tk}"] = hc
+    if f"html_{tk}" in st.session_state:
+        components.html(st.session_state[f"html_{tk}"], height=650, scrolling=True)
 
 
 def render_card(it, prefix="item", show_sim=False, zh_title=None):
@@ -246,10 +258,28 @@ def render_paged(items, prefix, show_sim=False, page_key=None, export_title="专
             st.session_state[pk] = min(max_p, page + 1)
             st.rerun()
     with c2:
-        st.download_button("📥 Markdown", core.make_brief_markdown(export_title, filtered[:30]), f"{prefix}.md", use_container_width=True)
-        st.download_button("📄 Word", core.make_docx_bytes(export_title, filtered[:30]), f"{prefix}.docx", use_container_width=True)
-        st.download_button("📊 Excel", core.make_excel_bytes(export_title, filtered[:100]), f"{prefix}.xlsx", use_container_width=True)
-    render_formal(filtered[:30], export_title)
+        st.download_button(
+            "📥 Markdown",
+            core.make_brief_markdown(export_title, filtered[:30]),
+            f"{prefix}.md",
+            use_container_width=True,
+            key=f"dl_md_{prefix}",
+        )
+        st.download_button(
+            "📄 Word",
+            core.make_docx_bytes(export_title, filtered[:30]),
+            f"{prefix}.docx",
+            use_container_width=True,
+            key=f"dl_docx_{prefix}",
+        )
+        st.download_button(
+            "📊 Excel",
+            core.make_excel_bytes(export_title, filtered[:100]),
+            f"{prefix}.xlsx",
+            use_container_width=True,
+            key=f"dl_xlsx_{prefix}",
+        )
+    render_formal(filtered[:30], export_title, key_prefix=f"fmt_{prefix}")
     start = (page - 1) * page_size
     page_items = filtered[start:start + page_size]
     missing = [i for i, it in enumerate(page_items) if not it.get("title_zh") and re.search(r"[a-zA-Z]{4,}", str(it.get("title", "")))]
@@ -307,7 +337,6 @@ if nav == "📊 情报大屏":
             src_cnt = len({str(x.get("source", "")) for x in filtered if x.get("source")})
             st.caption(f"共 {len(filtered)} 条情报 | 今日新增 {today_new} | 覆盖信源 {src_cnt}")
 
-            # 1. 全球情报分析研判报告
             scope = st.radio(
                 "分析范围",
                 ["🌍 全球+国内综合", "🌍 全球军政与地缘战略", "🇨🇳 国内政经与战略动态"],
@@ -316,11 +345,11 @@ if nav == "📊 情报大屏":
             )
             c1, c2 = st.columns(2)
             with c1:
-                if st.button("🧠 生成/更新全球情报分析", type="primary", use_container_width=True) and consume_llm():
+                if st.button("🧠 生成/更新全球情报分析", type="primary", use_container_width=True, key="btn_gen_global_report") and consume_llm():
                     with st.spinner("正在生成全球情报分析..."):
                         st.session_state["deep_report"] = core.generate_deep_daily_report(filtered, scope)
             with c2:
-                if not READONLY and st.session_state.get("deep_report") and st.button("📥 保存历史库", use_container_width=True):
+                if not READONLY and st.session_state.get("deep_report") and st.button("📥 保存历史库", use_container_width=True, key="btn_save_global_report"):
                     core.save_deep_report_to_history(st.session_state["deep_report"], scope)
                     st.success("已保存")
                     st.rerun()
@@ -328,13 +357,24 @@ if nav == "📊 情报大屏":
             rep = st.session_state.get("deep_report") or (internals[0].get("summary") if internals else "")
             if rep:
                 st.markdown("#### 🧭 全球情报分析研判")
-                st.download_button("📥 分析 Markdown", core.make_brief_markdown("全球情报分析", filtered, rep), "global_intel.md", use_container_width=True)
-                st.download_button("📄 分析 Word", core.make_docx_bytes("全球情报分析", filtered, rep), "global_intel.docx", use_container_width=True)
-                render_formal(filtered[:30], "全球情报分析", rep)
+                st.download_button(
+                    "📥 分析 Markdown",
+                    core.make_brief_markdown("全球情报分析", filtered, rep),
+                    "global_intel.md",
+                    use_container_width=True,
+                    key="dl_md_global_report",
+                )
+                st.download_button(
+                    "📄 分析 Word",
+                    core.make_docx_bytes("全球情报分析", filtered, rep),
+                    "global_intel.docx",
+                    use_container_width=True,
+                    key="dl_docx_global_report",
+                )
+                render_formal(filtered[:30], "全球情报分析", rep, key_prefix="global_report_formal")
                 st.markdown(rep)
                 render_conf(rep)
 
-            # 2. 趋势与分布（辅助，默认折叠）
             with st.expander("📊 全球情报趋势 / 主题分布 / 区域分布", expanded=False):
                 dates = [core.item_time(it).date() for it in filtered if core.item_time(it)]
                 if dates:
@@ -358,7 +398,6 @@ if nav == "📊 情报大屏":
                     if not rpdf.empty:
                         st.plotly_chart(px.bar(rpdf, x="数量", y="区域", orientation="h", title="情报区域分布"), use_container_width=True)
 
-            # 3. 全球情报分析明细列表（带智能研判/多源验证/台账）
             st.markdown("#### 📋 全球情报分析明细")
             render_paged(filtered, "global_intel", export_title="全球情报分析")
 
@@ -390,14 +429,14 @@ if nav == "📊 情报大屏":
 
     st.divider()
     with st.expander("⚡ 国内快讯", expanded=False):
-        if st.button("🔄 抓取国内快讯", type="primary", use_container_width=True):
+        if st.button("🔄 抓取国内快讯", type="primary", use_container_width=True, key="btn_fetch_dom"):
             st.session_state["dom_data"] = core.fetch_domestic_news_now()
         if st.session_state.get("dom_data"):
             render_paged(st.session_state["dom_data"], "dom", export_title="国内快讯")
 
 elif nav == "🛳️ 装备与调动":
     st.subheader("🛳️ 全球航母 / 舰艇 / 导弹 / 战机与军事装备调动")
-    if st.button("🔄 立即抓取全球军事装备与调动最新情报", type="primary", use_container_width=True):
+    if st.button("🔄 立即抓取全球军事装备与调动最新情报", type="primary", use_container_width=True, key="btn_fetch_mil"):
         with st.spinner("正在抓取全球航母/舰艇/导弹/战机/装备调动..."):
             st.session_state["mil_live"] = core.fetch_military_equipment_news()
     db_mil = [it for it in all_data if it.get("topic_tag") == "军事装备与调动" or it.get("mil_location")]
@@ -422,7 +461,7 @@ elif nav == "🛳️ 装备与调动":
 elif nav == "🇯🇵 日本全动态":
     st.subheader("🇯🇵 日本全动态（六大板块）")
     jp_db = [it for it in all_data if it.get("region_tag") == "日本" or it.get("topic_tag") == "日本动态"]
-    if st.button("🔄 一键抓取日本六大板块", type="primary", use_container_width=True):
+    if st.button("🔄 一键抓取日本六大板块", type="primary", use_container_width=True, key="btn_fetch_jp_all"):
         with st.spinner("抓取日本六大板块..."):
             st.session_state["jp_all"] = core.fetch_japan_comprehensive()
     jp_tabs = st.tabs(list(core.JAPAN_SECTIONS.keys()))
@@ -461,7 +500,7 @@ elif nav == "🎯 重点追踪":
 elif nav == "🌐 实时检索":
     st.subheader("🌐 实时检索（含装备调动与预测）")
     q = st.text_input("关键词", "航母 OR 导弹 OR 战机 OR 军事部署")
-    if st.button("🚀 抓取", type="primary", use_container_width=True):
+    if st.button("🚀 抓取", type="primary", use_container_width=True, key="btn_fetch_live"):
         st.session_state["live_res"] = core.fetch_google_rss(q, True, 12) or core.fetch_google_rss(q, False, 12)
     if st.session_state.get("live_res"):
         render_paged(st.session_state["live_res"], "live", export_title="实时检索简报")
@@ -469,7 +508,7 @@ elif nav == "🌐 实时检索":
 elif nav == "🛰️ AI 语义检索":
     st.subheader("🛰️ AI 混合检索")
     q = st.text_input("输入检索词", placeholder="例如：航母位置、导弹部署、台海战机、军事调动")
-    if st.button("🚀 搜索", type="primary") and q.strip():
+    if st.button("🚀 搜索", type="primary", key="btn_sem_search") and q.strip():
         res, fb = core.hybrid_search(q)
         if fb:
             st.warning(fb)
@@ -552,7 +591,7 @@ elif nav == "📮 订阅管理":
         kw = st.text_input("关键词", placeholder="航母, 导弹, 战机, 军事调动")
         tp = st.text_input("主题标签", placeholder="军事装备与调动")
         rg = st.text_input("区域标签", placeholder="全球")
-        if st.button("➕ 保存订阅", type="primary"):
+        if st.button("➕ 保存订阅", type="primary", key="btn_save_sub"):
             if core.save_subscription(nm, kw, tp, rg, 2, True, True):
                 st.success("✅ 已保存")
                 st.rerun()
