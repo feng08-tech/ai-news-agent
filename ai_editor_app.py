@@ -265,7 +265,7 @@ def render_mil_map(items):
         st.info("暂无可定位的装备/航母/舰艇坐标数据，请先抓取装备调动情报。")
         return
     df = pd.DataFrame(rows)
-    st.markdown("### 🗺️ 全球航母 / 舰艇 / 导弹 / 战机位置与下一步预测地图")
+    st.markdown("#### 🛳️ 全球装备与调动态势")
     type_colors = {"航母": "#dc2626", "舰艇": "#2563eb", "潜艇": "#7c3aed", "战机": "#f59e0b", "导弹": "#db2777", "部队/调动": "#059669"}
     fig = px.scatter_geo(
         df, lat="lat", lon="lon", text="equip_name", hover_name="title",
@@ -295,20 +295,69 @@ NAV = ["📊 情报大屏", "🛳️ 装备与调动", "🇯🇵 日本全动态
 nav = st.radio("导航", NAV, horizontal=True, key="main_nav", label_visibility="collapsed")
 
 if nav == "📊 情报大屏":
-    st.subheader("📈 情报态势与军事装备调动大屏")
     filtered = core.apply_filters(all_data, filter_days, selected_sources, min_rank, sort_by)
-    if filtered:
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("筛选情报数", len(filtered))
-        c2.metric("总库", len(all_data))
-        mil_cnt = sum(1 for x in filtered if x.get("topic_tag") == "军事装备与调动")
-        c3.metric("装备调动情报", mil_cnt)
-        c4.metric("今日新增", sum(1 for x in filtered if datetime.now().strftime("%Y-%m-%d") in str(x.get("published_at", ""))))
-        render_mil_map([x for x in filtered if x.get("topic_tag") == "军事装备与调动" or x.get("mil_location")][:30])
-        dates = [core.item_time(it).date() for it in filtered if core.item_time(it)]
-        if dates:
-            tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
-            st.plotly_chart(px.area(tdf, x="date", y="数量", title="情报趋势"), use_container_width=True)
+
+    # ================= 第一个框：恢复之前的【全球情报分析】 =================
+    with st.container(border=True):
+        st.subheader("📈 全球情报分析大屏")
+        if filtered:
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("筛选情报数", len(filtered))
+            c2.metric("总库", len(all_data))
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            c3.metric("今日新增", sum(1 for x in filtered if today_str in str(x.get("published_at", ""))))
+            c4.metric("覆盖信源", len({str(x.get("source", "")) for x in filtered if x.get("source")}))
+
+            dates = [core.item_time(it).date() for it in filtered if core.item_time(it)]
+            if dates:
+                tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
+                st.plotly_chart(px.area(tdf, x="date", y="数量", title="全球情报趋势"), use_container_width=True)
+
+            topic_counts = {}
+            region_counts = {}
+            for it in filtered:
+                tt = it.get("topic_tag") or it.get("category") or "综合情报"
+                rt = it.get("region_tag") or it.get("region") or "全球"
+                topic_counts[tt] = topic_counts.get(tt, 0) + 1
+                region_counts[rt] = region_counts.get(rt, 0) + 1
+
+            col_t, col_r = st.columns(2)
+            with col_t:
+                tpdf = pd.DataFrame([{"主题": k, "数量": v} for k, v in sorted(topic_counts.items(), key=lambda x: -x[1])[:10]])
+                if not tpdf.empty:
+                    st.plotly_chart(px.bar(tpdf, x="数量", y="主题", orientation="h", title="情报主题分布"), use_container_width=True)
+            with col_r:
+                rpdf = pd.DataFrame([{"区域": k, "数量": v} for k, v in sorted(region_counts.items(), key=lambda x: -x[1])[:10]])
+                if not rpdf.empty:
+                    st.plotly_chart(px.bar(rpdf, x="数量", y="区域", orientation="h", title="情报区域分布"), use_container_width=True)
+        else:
+            st.info("当前筛选条件下暂无情报数据。")
+
+    # ================= 第二个独立框：单独放【航母/舰艇/导弹/战机与装备调动】 =================
+    with st.container(border=True):
+        st.subheader("🗺️ 全球航母 / 舰艇 / 导弹 / 战机位置与下一步预测地图")
+        mil_filtered = [
+            x for x in filtered
+            if x.get("topic_tag") == "军事装备与调动"
+            or x.get("mil_location")
+            or re.search(
+                r"航母|舰艇|驱逐舰|潜艇|战机|导弹|军演|军事部署|军事调动|carrier|warship|submarine|missile",
+                str(x.get("title", "")) + " " + str(x.get("title_zh", "")),
+                re.I,
+            )
+        ] if filtered else []
+
+        mil_map_rows = core.build_mil_map_items(mil_filtered[:30]) if mil_filtered else []
+        mil_cnt = sum(1 for x in filtered if x.get("topic_tag") == "军事装备与调动") if filtered else 0
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("装备调动情报", mil_cnt)
+        m2.metric("可定位平台/态势", len(mil_map_rows))
+        m3.metric("航母/舰艇/潜艇", sum(1 for r in mil_map_rows if str(r.get("equip_type", "")) in ["航母", "舰艇", "潜艇"]))
+        m4.metric("导弹/战机/其他", sum(1 for r in mil_map_rows if str(r.get("equip_type", "")) not in ["航母", "舰艇", "潜艇"]))
+
+        render_mil_map(mil_filtered[:30])
+
     st.divider()
     tab1, tab2 = st.tabs(["📄 每日深度内参", "⚡ 国内快讯"])
     with tab1:
