@@ -95,18 +95,66 @@ def consume_llm():
     return True
 
 
-# ================= 装备调动口径统一判断 =================
+# ================= 严格装备调动口径判断 =================
+MIL_EQUIP_TYPES = {
+    "航母", "舰艇", "军舰", "驱逐舰", "护卫舰", "巡洋舰", "潜艇", "核潜艇",
+    "战机", "战斗机", "轰炸机", "军机", "导弹", "弹道导弹", "巡航导弹", "高超音速导弹",
+    "防空系统", "雷达", "部队/调动", "兵力调动", "舰队", "航母战斗群", "两栖攻击舰", "舰载机"
+}
+
+MIL_KEYWORDS_RE = re.compile(
+    r"航母|舰艇|军舰|驱逐舰|护卫舰|巡洋舰|潜艇|核潜艇|战机|战斗机|轰炸机|军机|"
+    r"导弹|弹道导弹|巡航导弹|高超音速|防空系统|反导|军演|军事部署|军事调动|兵力调动|"
+    r"航母战斗群|打击群|军港|军用机场|战备警巡|联合演训|实弹射击|海空联训|航母编队|"
+    r"舰载机|两栖攻击舰|补给舰|侦察机|预警机|导弹驱逐舰|导弹护卫舰|台海.*(?:舰|机|军演|警巡)|南海.*(?:舰|军演|警巡)|"
+    r"carrier|warship|destroyer|frigate|submarine|missile|fighter jet|bomber|"
+    r"troop deployment|military drill|naval fleet|amphibious|reconnaissance aircraft|early warning aircraft",
+    re.I
+)
+
+NON_MIL_RE = re.compile(
+    r"统计局|党组书记|局长|任免|任命|人事调整|职务交接|地方经济|市长|省长|县委书记|市委书记|"
+    r"发改委|财政局|教育厅|卫健委|法院|检察院|政协|人大|选举|就职|辞职|免职|厅局级|地方厅局",
+    re.I
+)
+
+BAD_EQUIP_TYPES = {"", "其他", "无", "未知", "综合", "其他装备", "N/A", "null", "None"}
+
+
 def is_mil_item(it):
-    """判断是否属于『装备/调动』类情报（地图与内参专用）。"""
-    if it.get("topic_tag") == "军事装备与调动":
+    """严格判断是否属于『装备/调动』类情报，排除人事任免与非军事地点误标。"""
+    if not isinstance(it, dict):
+        return False
+
+    title_txt = f"{it.get('title', '')} {it.get('title_zh', '')}"
+    all_txt = f"{title_txt} {it.get('summary', '')}"
+
+    # 1. 明确的地方政务/人事任免，标题无真正军事装备词，直接排除
+    if NON_MIL_RE.search(title_txt) and not MIL_KEYWORDS_RE.search(title_txt):
+        return False
+
+    # 2. 装备类型必须为真正军事装备，排除“其他/未知/无”
+    eq_type = str(it.get("mil_equip_type") or "").strip()
+    has_valid_equip_type = (
+        eq_type not in BAD_EQUIP_TYPES
+        and (
+            eq_type in MIL_EQUIP_TYPES
+            or any(k in eq_type for k in ["航母", "舰", "潜艇", "战机", "导弹", "军机", "防空", "雷达", "部队"])
+        )
+    )
+
+    # 3. 必须有明确军事装备/调动关键词，或者合法装备类型
+    has_mil_kw = bool(MIL_KEYWORDS_RE.search(all_txt))
+
+    # topic_tag 单独命中不算数，必须有真实装备类型或军事关键词
+    if it.get("topic_tag") == "军事装备与调动" and (has_valid_equip_type or has_mil_kw):
         return True
-    if it.get("mil_location") or it.get("mil_equip_type") or it.get("mil_next_move"):
+
+    if has_valid_equip_type and has_mil_kw:
         return True
-    txt = str(it.get("title", "")) + " " + str(it.get("title_zh", ""))
-    return bool(re.search(
-        r"航母|舰艇|驱逐舰|潜艇|战机|导弹|军演|军事部署|军事调动|carrier|warship|submarine|missile",
-        txt, re.I
-    ))
+
+    # 仅标题有军事装备/调动关键词也收录（避免部分条目未打标）
+    return bool(MIL_KEYWORDS_RE.search(title_txt))
 
 
 # ================= 数据加载缓存 + 容错 =================
@@ -207,20 +255,24 @@ def render_card(it, prefix="item", show_sim=False, zh_title=None):
     ents = core.parse_entities(it.get("entities"))
     src_info = core.get_source_level(raw, src)
     k = core.stable_key(f"{prefix}|{raw}|{url}")
+    mil_flag = is_mil_item(it)
+
     with st.container(border=True):
         st.subheader(f"📰 {zh}")
         if zh and zh != raw:
             st.caption(f"原文：{raw}")
         badges = f'<span class="badge {src_info["css"]}">{src_info["label"]} · {src_info["media"]}</span><span class="badge badge-low">来源：{src}</span>'
-        if it.get("mil_equip_type"):
-            badges += f'<span class="badge badge-mid">装备：{it.get("mil_equip_type")}</span>'
-        if it.get("mil_location"):
-            badges += f'<span class="badge badge-low">位置：{it.get("mil_location")}</span>'
+        if mil_flag:
+            eq_type = str(it.get("mil_equip_type") or "").strip()
+            if eq_type and eq_type not in BAD_EQUIP_TYPES:
+                badges += f'<span class="badge badge-mid">装备：{eq_type}</span>'
+            if it.get("mil_location"):
+                badges += f'<span class="badge badge-low">位置：{it.get("mil_location")}</span>'
         if show_sim and it.get("similarity") is not None:
             badges += f'<span class="badge badge-high">匹配 {float(it["similarity"])*100:.1f}%</span>'
         st.markdown(badges, unsafe_allow_html=True)
         st.caption(f"🕒 {pub or '未知'}")
-        if it.get("mil_next_move"):
+        if mil_flag and it.get("mil_next_move"):
             st.warning(f"🧭 **下一步预测：** {it['mil_next_move']} | 🎯 **针对目标：** {it.get('mil_target', '待研判')}")
         if it.get("summary"):
             st.info(f"🤖 **摘要：** {it['summary']}")
@@ -292,9 +344,16 @@ def render_paged(items, prefix, show_sim=False, page_key=None, export_title="专
 
 
 def render_mil_map(items):
-    rows = core.build_mil_map_items(items)
+    # 二次严格过滤，防止“装备：其他 / 位置：重庆市”这类脏条目进入地图
+    clean_items = [it for it in items if is_mil_item(it)]
+    rows = core.build_mil_map_items(clean_items) if clean_items else []
+    rows = [
+        r for r in rows
+        if str(r.get("equip_type") or "").strip() not in BAD_EQUIP_TYPES
+        and (str(r.get("equip_name") or "").strip() or str(r.get("location") or "").strip())
+    ]
     if not rows:
-        st.info("暂无可定位的装备/航母/舰艇坐标数据，请先抓取装备调动情报。")
+        st.info("暂无可定位的航母/舰艇/潜艇/战机/导弹坐标数据，请先抓取装备调动情报。")
         return
     df = pd.DataFrame(rows)
     type_colors = {"航母": "#dc2626", "舰艇": "#2563eb", "潜艇": "#7c3aed", "战机": "#f59e0b", "导弹": "#db2777", "部队/调动": "#059669"}
@@ -322,6 +381,10 @@ def render_mil_map(items):
 
 def render_mil_deep_report(mil_items):
     """装备与调动专属深度内参区：与「全球情报分析」内参同款风格和结构。"""
+    clean_items = [it for it in mil_items if is_mil_item(it)]
+    if not clean_items:
+        return
+
     with st.container(border=True):
         st.markdown("### 🧭 装备与调动深度内参")
 
@@ -336,7 +399,7 @@ def render_mil_deep_report(mil_items):
         with c1:
             if st.button("🧠 生成/更新装备调动内参", type="primary", width="stretch", key="btn_gen_mil_report") and consume_llm():
                 with st.spinner("正在生成装备与调动深度内参..."):
-                    st.session_state["mil_deep_report"] = core.generate_deep_daily_report(mil_items, scope)
+                    st.session_state["mil_deep_report"] = core.generate_deep_daily_report(clean_items, scope)
         with c2:
             if not READONLY and st.session_state.get("mil_deep_report") and st.button("📥 保存历史库", width="stretch", key="btn_save_mil_report"):
                 core.save_deep_report_to_history(st.session_state["mil_deep_report"], scope)
@@ -347,30 +410,30 @@ def render_mil_deep_report(mil_items):
         if rep:
             st.download_button(
                 "📥 分析 Markdown",
-                core.make_brief_markdown("装备与调动内参", mil_items, rep),
+                core.make_brief_markdown("装备与调动内参", clean_items, rep),
                 "mil_deep_report.md",
                 width="stretch",
                 key="dl_md_mil_report"
             )
             st.download_button(
                 "📄 分析 Word",
-                core.make_docx_bytes("装备与调动内参", mil_items, rep),
+                core.make_docx_bytes("装备与调动内参", clean_items, rep),
                 "mil_deep_report.docx",
                 width="stretch",
                 key="dl_docx_mil_report"
             )
-            render_formal(mil_items[:30], "装备与调动内参", rep, key_prefix="mil_report_formal")
+            render_formal(clean_items[:30], "装备与调动内参", rep, key_prefix="mil_report_formal")
             st.markdown(rep)
             render_conf(rep)
 
         with st.expander("📊 趋势 / 主题分布 / 区域分布", expanded=False):
-            dates = [core.item_time(it).date() for it in mil_items if core.item_time(it)]
+            dates = [core.item_time(it).date() for it in clean_items if core.item_time(it)]
             if dates:
                 tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
                 st.plotly_chart(px.area(tdf, x="date", y="数量", title="装备情报趋势"), width="stretch")
 
             topic_counts, region_counts = {}, {}
-            for it in mil_items:
+            for it in clean_items:
                 tt = it.get("topic_tag") or it.get("category") or "综合情报"
                 rt = it.get("region_tag") or it.get("region") or "全球"
                 topic_counts[tt] = topic_counts.get(tt, 0) + 1
@@ -389,7 +452,7 @@ def render_mil_deep_report(mil_items):
 
 st.markdown('<div class="hero-title">🌍 全球政军情报指挥中心</div><div class="hero-sub">情报大屏 · 事件分析 · 日本动态 · 重点追踪 · 装备调动地图与内参 · 检索与AI · 管理审计</div>', unsafe_allow_html=True)
 
-# ================= 平铺模块风格（13 个模块） =================
+# ================= 平铺模块风格（12 个模块） =================
 MODULES = [
     "📊 情报大屏",
     "📈 全球情报分析",
@@ -434,7 +497,7 @@ if module == "📊 情报大屏":
 # ---------------- 2. 📈 全球情报分析（当前事件分析，排除装备调动） ----------------
 elif module == "📈 全球情报分析":
     st.subheader("📈 全球情报分析（当前事件分析）")
-    st.caption("本模块聚焦当前发生的事件分析（政经/地缘/安全/科技等），已排除装备当前位置与调度内容；装备地图与调度内参请前往「🛳️ 装备与调动」。")
+    st.caption("本模块聚焦当前发生的事件分析（政经/地缘/安全/科技/人事等），已排除装备调动内容；装备地图与调度内参请前往「🛳️ 装备与调动」。")
 
     filtered = core.apply_filters(all_data, filter_days, selected_sources, min_rank, sort_by)
     event_filtered = [it for it in filtered if not is_mil_item(it)]
@@ -563,26 +626,28 @@ elif module == "🎯 重点追踪":
 # ---------------- 5. 🛳️ 装备与调动（地图 + 同款内参 + 明细） ----------------
 elif module == "🛳️ 装备与调动":
     st.subheader("🛳️ 全球航母 / 舰艇 / 导弹 / 战机与军事装备调动")
-    st.caption("地图 + 当前位置 + 下一步预测 + 针对目标 + 深度内参（与「全球情报分析」内参同款风格）。一般政经事件请前往「📈 全球情报分析」。")
+    st.caption("地图 + 当前位置 + 下一步预测 + 针对目标 + 深度内参。仅收录航母/舰艇/潜艇/战机/导弹/部队调动，已剔除地方人事/政务误标。")
 
     if st.button("🔄 立即抓取全球军事装备与调动最新情报", type="primary", width="stretch", key="btn_fetch_mil"):
         with st.spinner("正在抓取全球航母/舰艇/导弹/战机/装备调动..."):
-            st.session_state["mil_live"] = core.fetch_military_equipment_news()
+            raw_live = core.fetch_military_equipment_news()
+            st.session_state["mil_live"] = [it for it in raw_live if is_mil_item(it)]
 
     filtered_all = core.apply_filters(all_data, filter_days, selected_sources, min_rank, sort_by)
+
+    # 读取历史抓取时也二次过滤，清掉缓存里的“装备：其他/统计局”脏数据
+    live_items = [it for it in (st.session_state.get("mil_live") or []) if is_mil_item(it)]
     db_mil = [it for it in filtered_all if is_mil_item(it)]
 
-    active = st.session_state.get("mil_live") or db_mil
+    active = live_items or db_mil
 
     if active:
         render_mil_map(active[:30])
-
-    if active:
         render_mil_deep_report(active)
 
-    if st.session_state.get("mil_live"):
-        st.success(f"实时抓取到 {len(st.session_state['mil_live'])} 条装备与调动情报")
-        render_paged(st.session_state["mil_live"], "mil_live", export_title="全球装备与调动实时简报")
+    if live_items:
+        st.success(f"实时抓取到 {len(live_items)} 条装备与调动情报")
+        render_paged(live_items, "mil_live", export_title="全球装备与调动实时简报")
     elif db_mil:
         st.caption(f"库内已有 {len(db_mil)} 条装备与调动情报：")
         render_paged(db_mil, "mil_db", export_title="全球军事装备与调动简报")
