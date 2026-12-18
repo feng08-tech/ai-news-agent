@@ -321,43 +321,70 @@ def render_mil_map(items):
 
 
 def render_mil_deep_report(mil_items):
-    """装备与调动专属深度内参区。"""
+    """装备与调动专属深度内参区：与「全球情报分析」内参同款风格和结构。"""
     with st.container(border=True):
-        st.markdown("### 🧭 装备当前位置与调度深度内参")
-        st.caption("聚焦航母/舰艇/潜艇/战机/导弹的当前位置、下一步走向与针对目标，不含一般政经事件。")
+        st.markdown("### 🧭 装备与调动深度内参")
+
+        scope = st.radio(
+            "分析范围",
+            ["🌍 全球+国内综合", "🌍 全球军政与地缘战略", "🇨🇳 国内政经与战略动态"],
+            horizontal=True,
+            key="mil_analysis_scope"
+        )
 
         c1, c2 = st.columns(2)
         with c1:
             if st.button("🧠 生成/更新装备调动内参", type="primary", width="stretch", key="btn_gen_mil_report") and consume_llm():
-                with st.spinner("正在生成装备当前位置与调度深度内参..."):
-                    st.session_state["mil_deep_report"] = core.generate_deep_daily_report(
-                        mil_items, "🛳️ 全球装备当前位置与调度深度内参（航母/舰艇/导弹/战机）"
-                    )
+                with st.spinner("正在生成装备与调动深度内参..."):
+                    st.session_state["mil_deep_report"] = core.generate_deep_daily_report(mil_items, scope)
         with c2:
             if not READONLY and st.session_state.get("mil_deep_report") and st.button("📥 保存历史库", width="stretch", key="btn_save_mil_report"):
-                core.save_deep_report_to_history(st.session_state["mil_deep_report"], "🛳️ 装备调动")
+                core.save_deep_report_to_history(st.session_state["mil_deep_report"], scope)
                 st.success("已保存")
                 st.rerun()
 
         rep = st.session_state.get("mil_deep_report")
         if rep:
             st.download_button(
-                "📥 装备调动内参 Markdown",
-                core.make_brief_markdown("装备当前位置与调度内参", mil_items, rep),
+                "📥 分析 Markdown",
+                core.make_brief_markdown("装备与调动内参", mil_items, rep),
                 "mil_deep_report.md",
                 width="stretch",
                 key="dl_md_mil_report"
             )
             st.download_button(
-                "📄 装备调动内参 Word",
-                core.make_docx_bytes("装备当前位置与调度内参", mil_items, rep),
+                "📄 分析 Word",
+                core.make_docx_bytes("装备与调动内参", mil_items, rep),
                 "mil_deep_report.docx",
                 width="stretch",
                 key="dl_docx_mil_report"
             )
-            render_formal(mil_items[:30], "装备当前位置与调度内参", rep, key_prefix="mil_report_formal")
+            render_formal(mil_items[:30], "装备与调动内参", rep, key_prefix="mil_report_formal")
             st.markdown(rep)
             render_conf(rep)
+
+        with st.expander("📊 趋势 / 主题分布 / 区域分布", expanded=False):
+            dates = [core.item_time(it).date() for it in mil_items if core.item_time(it)]
+            if dates:
+                tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
+                st.plotly_chart(px.area(tdf, x="date", y="数量", title="装备情报趋势"), width="stretch")
+
+            topic_counts, region_counts = {}, {}
+            for it in mil_items:
+                tt = it.get("topic_tag") or it.get("category") or "综合情报"
+                rt = it.get("region_tag") or it.get("region") or "全球"
+                topic_counts[tt] = topic_counts.get(tt, 0) + 1
+                region_counts[rt] = region_counts.get(rt, 0) + 1
+
+            col_t, col_r = st.columns(2)
+            with col_t:
+                tpdf = pd.DataFrame([{"主题": k, "数量": v} for k, v in sorted(topic_counts.items(), key=lambda x: -x[1])[:10]])
+                if not tpdf.empty:
+                    st.plotly_chart(px.bar(tpdf, x="数量", y="主题", orientation="h", title="装备主题分布"), width="stretch")
+            with col_r:
+                rpdf = pd.DataFrame([{"区域": k, "数量": v} for k, v in sorted(region_counts.items(), key=lambda x: -x[1])[:10]])
+                if not rpdf.empty:
+                    st.plotly_chart(px.bar(rpdf, x="数量", y="区域", orientation="h", title="装备区域分布"), width="stretch")
 
 
 st.markdown('<div class="hero-title">🌍 全球政军情报指挥中心</div><div class="hero-sub">情报大屏 · 事件分析 · 日本动态 · 重点追踪 · 装备调动地图与内参 · 检索与AI · 管理审计</div>', unsafe_allow_html=True)
@@ -404,7 +431,7 @@ if module == "📊 情报大屏":
     else:
         st.info("暂无符合筛选条件的数据。")
 
-# ---------------- 2. 📈 全球情报分析（只放当前事件分析，排除装备调动） ----------------
+# ---------------- 2. 📈 全球情报分析（当前事件分析，排除装备调动） ----------------
 elif module == "📈 全球情报分析":
     st.subheader("📈 全球情报分析（当前事件分析）")
     st.caption("本模块聚焦当前发生的事件分析（政经/地缘/安全/科技等），已排除装备当前位置与调度内容；装备地图与调度内参请前往「🛳️ 装备与调动」。")
@@ -533,10 +560,10 @@ elif module == "🎯 重点追踪":
             if tk in st.session_state:
                 render_paged(st.session_state[tk], tk, export_title=title)
 
-# ---------------- 5. 🛳️ 装备与调动（地图 + 当前位置/调度深度内参 + 明细） ----------------
+# ---------------- 5. 🛳️ 装备与调动（地图 + 同款内参 + 明细） ----------------
 elif module == "🛳️ 装备与调动":
     st.subheader("🛳️ 全球航母 / 舰艇 / 导弹 / 战机与军事装备调动")
-    st.caption("地图 + 当前位置 + 下一步预测 + 针对目标 + 装备调度深度内参。一般政经事件请前往「📈 全球情报分析」。")
+    st.caption("地图 + 当前位置 + 下一步预测 + 针对目标 + 深度内参（与「全球情报分析」内参同款风格）。一般政经事件请前往「📈 全球情报分析」。")
 
     if st.button("🔄 立即抓取全球军事装备与调动最新情报", type="primary", width="stretch", key="btn_fetch_mil"):
         with st.spinner("正在抓取全球航母/舰艇/导弹/战机/装备调动..."):
@@ -547,15 +574,12 @@ elif module == "🛳️ 装备与调动":
 
     active = st.session_state.get("mil_live") or db_mil
 
-    # 地图（当前位置与下一步预测）
     if active:
         render_mil_map(active[:30])
 
-    # 装备当前位置与调度深度内参（从原「全球情报分析」迁入）
     if active:
         render_mil_deep_report(active)
 
-    # 明细列表
     if st.session_state.get("mil_live"):
         st.success(f"实时抓取到 {len(st.session_state['mil_live'])} 条装备与调动情报")
         render_paged(st.session_state["mil_live"], "mil_live", export_title="全球装备与调动实时简报")
