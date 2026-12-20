@@ -162,7 +162,7 @@ def is_mil_item(it):
     return bool(MIL_KEYWORDS_RE.search(title_txt))
 
 
-# ================= 具体型号识别 =================
+# ================= 具体型号与位置 =================
 MODEL_PATTERNS = [
     (r"福特号|杰拉尔德[·.]?福特|Gerald\s*R?\.?\s*Ford|CVN[-\s]?78", "福特号航母 (CVN-78)"),
     (r"尼米兹号|Nimitz|CVN[-\s]?68", "尼米兹号航母 (CVN-68)"),
@@ -337,7 +337,7 @@ def extract_mil_details(it):
     equip_type = refine_equip_type(it, txt)
     model = extract_equip_model(it, equip_type)
     location, lat, lon = resolve_location(it.get("mil_location"), txt)
-    next_move = str(it.get("mil_next_move") or "").strip() or "待智能研判（点击下方『🧠 智能研判』生成具体去向）"
+    next_move = str(it.get("mil_next_move") or "").strip() or "待智能研判（点击下方『🧠 补充研判』生成具体去向）"
     target = str(it.get("mil_target") or "").strip() or "待研判"
     analysis = str(it.get("summary") or "").strip() or title_zh
     return {
@@ -435,6 +435,40 @@ SIGNAL_TYPE_PATTERNS = [
 TONE_HARD_RE = re.compile(r"制裁|关税|出口管制|实体清单|反制|警告|谴责|威胁|禁令|红线|军事|军演|导弹|核|断供|脱钩|冲突|战争|抗议|批驳|反对|施压|禁运", re.I)
 TONE_SOFT_RE = re.compile(r"会晤|会谈|访问|合作|协议|签署|对话|磋商|联合声明|停火|缓和|开放|交流|援助|军援", re.I)
 
+MAJOR_POWERS = {"美国", "中国", "俄罗斯", "欧盟", "北约", "英国", "法国", "德国", "日本", "印度"}
+MAJOR_POWER_RE = re.compile(
+    r"美国|美方|白宫|五角大楼|特朗普|拜登|US |United States|White House|Trump|Biden|Pentagon|State Department|"
+    r"俄罗斯|俄方|莫斯科|普京|克里姆林宫|Russia|Russian|Kremlin|Putin|"
+    r"中国|中方|北京|中国外交部|中国商务部|中国国防部|China|Chinese|Beijing|"
+    r"欧盟|欧洲理事会|欧委会|布鲁塞尔|EU|European Union|北约|NATO|"
+    r"日本|日方|东京|日本首相|外务省|防卫省|Japan|Japanese|Tokyo|"
+    r"英国|英方|伦敦|UK|Britain|British|法国|法方|巴黎|马克龙|France|French|"
+    r"德国|德方|柏林|Germany|German|印度|印方|新德里|莫迪|India|Indian",
+    re.I
+)
+
+MAJOR_STRATEGY_RE = re.compile(
+    r"外交部|外长|发言人大使|白宫|国务院|克里姆林宫|总统|总理|首相|防长|国防部|国安|战略对话|"
+    r"制裁|反制|关税|出口管制|实体清单|禁运|贸易战|峰会|会晤|会谈|访问|联合声明|公报|协议|条约|"
+    r"双边|多边|G7|G20|金砖|上合|北约|欧盟|印太战略|国家安全战略|核威慑|军援|大选|议会|法案|"
+    r"foreign ministry|spokesperson|statement|summit|sanctions|tariff|export control|NATO|EU|UN|"
+    r"White House|Kremlin|State Department|Pentagon|bilateral|treaty|agreement|election|parliament|bill",
+    re.I
+)
+
+REGION_PATTERNS = [
+    ("俄乌与欧洲", re.compile(r"俄乌|乌克兰|俄罗斯|北约|NATO|欧盟|EU|欧洲|波兰|波罗的海|黑海|芬兰|瑞典|白俄罗斯|德国|法国|英国|意大利|西班牙|荷兰|捷克|斯洛伐克|匈牙利|罗马尼亚|摩尔多瓦|格鲁吉亚|亚美尼亚|阿塞拜疆", re.I)),
+    ("中东与红海", re.compile(r"中东|巴以|以色列|加沙|伊朗|黎巴嫩|真主党|哈马斯|也门|胡塞|红海|叙利亚|沙特|阿联酋|卡塔尔|伊拉克|约旦|埃及|霍尔木兹|波斯湾|亚丁湾", re.I)),
+    ("印太与台海南海", re.compile(r"印太|台海|台湾|南海|东海|菲律宾|日本|韩国|朝鲜|东盟|ASEAN|越南|马来西亚|印尼|新加坡|泰国|缅甸|澳大利亚|新西兰|AUKUS|QUAD|钓鱼岛|南千岛|所罗门|太平洋岛国", re.I)),
+    ("美洲与非洲拉美", re.compile(r"委内瑞拉|古巴|墨西哥|巴西|阿根廷|智利|哥伦比亚|拉美|非洲|尼日尔|萨赫勒|苏丹|刚果|南非|埃塞俄比亚|索马里|利比亚|马里|布基纳法索", re.I)),
+]
+
+BLOC_ORG_RE = re.compile(
+    r"北约|NATO|欧盟|EU|欧洲理事会|东盟|ASEAN|阿盟|阿拉伯联盟|非盟|非洲联盟|联合国|安理会|\bUN\b|"
+    r"G7|G20|金砖|BRICS|上合|SCO|AUKUS|QUAD|五眼|集安组织|欧安组织",
+    re.I
+)
+
 
 def is_cn_domestic_econ_or_local_admin(it):
     txt = f"{it.get('title','')} {it.get('title_zh','')} {it.get('summary','')}"
@@ -444,7 +478,6 @@ def is_cn_domestic_econ_or_local_admin(it):
 
 
 def is_foreign_political_signal(it):
-    """全球对外政治/外交/战略信号：排除装备调动、中国国内经济/地方政务、纯软新闻/市场噪声。"""
     if not isinstance(it, dict):
         return False
     if is_mil_item(it):
@@ -455,19 +488,13 @@ def is_foreign_political_signal(it):
     title_txt = f"{it.get('title','')} {it.get('title_zh','')}"
     all_txt = f"{title_txt} {it.get('summary','')}"
 
-    # 纯市场/娱乐/体育软新闻排除，除非含强外交政治信号
     if SOFT_OR_MARKET_NOISE_RE.search(all_txt) and not STRONG_POLITICAL_SIGNAL_RE.search(all_txt):
         return False
-
-    # 国内纯统计/任免即使未标中国也排除
     if NON_MIL_RE.search(title_txt) and not STRONG_POLITICAL_SIGNAL_RE.search(title_txt):
         return False
-
-    # 有明确对外政治/外交信号词则收录
     if FOREIGN_POL_SIGNAL_RE.search(all_txt):
         return True
 
-    # 非中国国内、带国际区域标签的政治/安全类也收录
     region = str(it.get("region_tag") or it.get("region") or "")
     topic = str(it.get("topic_tag") or it.get("category") or "")
     if region and region not in ["中国", "国内", "全国"]:
@@ -489,7 +516,6 @@ def extract_signal_profile(it):
     if not actors:
         region = str(it.get("region_tag") or it.get("region") or "").strip()
         actors = [region] if region else ["多国/国际"]
-    # 如果只有机构未标国家（如“外交部”），默认中国外交部语境
     if actors == ["多国/国际"] and re.search(r"外交部|商务部|国防部|发言人", txt):
         actors = ["中国"]
 
@@ -543,30 +569,112 @@ def extract_signal_profile(it):
     }
 
 
-def enrich_signal_item_for_ai(it):
+def enrich_signal_item_for_ai(it, extra_prefix=""):
     p = extract_signal_profile(it)
     c = dict(it)
-    prefix = f"[信号主体:{'、'.join(p['actors'])}][类型:{'、'.join(p['sig_types'])}][对象:{'、'.join(p['targets'])}][倾向:{p['tone']}][重要性:{p['importance']}] "
+    prefix = (
+        f"[信号主体:{'、'.join(p['actors'])}][类型:{'、'.join(p['sig_types'])}]"
+        f"[对象:{'、'.join(p['targets'])}][倾向:{p['tone']}][重要性:{p['importance']}]{extra_prefix} "
+    )
     c["summary"] = prefix + str(it.get("summary") or it.get("title_zh") or it.get("title") or "")
     c["topic_tag"] = it.get("topic_tag") or p["sig_types"][0]
     c["region_tag"] = it.get("region_tag") or p["actors"][0]
     return c
 
 
-def filter_signals_by_scope(items, scope):
+def classify_hot_regions(it):
+    txt = f"{it.get('title','')} {it.get('title_zh','')} {it.get('summary','')} {it.get('region_tag','')}"
+    hits = [name for name, pat in REGION_PATTERNS if pat.search(txt)]
+    return hits
+
+
+def extract_bloc_orgs(it):
+    txt = f"{it.get('title','')} {it.get('title_zh','')} {it.get('summary','')}"
+    found = []
+    for m in BLOC_ORG_RE.finditer(txt):
+        g = m.group(0).upper() if m.group(0).isascii() else m.group(0)
+        if g not in found:
+            found.append(g)
+    return found
+
+
+def signal_sort_key(it):
+    p = extract_signal_profile(it)
+    t = core.item_time(it)
+    ts = t.timestamp() if t else 0
+    score = 0
+    if p["importance"] == "高":
+        score += 5
+    if "制裁" in "、".join(p["sig_types"]) or "外交接触" in "、".join(p["sig_types"]) or "警告" in "、".join(p["sig_types"]):
+        score += 3
+    if any(x in MAJOR_POWERS for x in p["actors"]):
+        score += 2
+    return (score, ts)
+
+
+def filter_signals_by_scope(items, scope, region_focus="全部区域热点"):
     if not items:
-        return []
+        return [], []
     if "总览" in scope:
-        return items
+        ordered = sorted(items, key=signal_sort_key, reverse=True)
+        return ordered, []
+
     if "大国" in scope:
-        pat = re.compile(r"美国|中国|俄罗斯|欧盟|北约|日本|英国|法国|德国|印度|白宫|克里姆林宫|外交部|总统|总理|首相", re.I)
-        res = [it for it in items if pat.search(f"{it.get('title','')} {it.get('title_zh','')} {it.get('summary','')} {it.get('region_tag','')}")]
-        return res or items
-    if "区域" in scope:
-        pat = re.compile(r"俄乌|乌克兰|中东|巴以|以色列|伊朗|朝鲜|韩国|台海|台湾|南海|东海|印太|东盟|北约|欧盟|红海|波斯湾|非洲|拉美", re.I)
-        res = [it for it in items if pat.search(f"{it.get('title','')} {it.get('title_zh','')} {it.get('summary','')} {it.get('region_tag','')}")]
-        return res or items
-    return items
+        res = []
+        for it in items:
+            txt = f"{it.get('title','')} {it.get('title_zh','')} {it.get('summary','')}"
+            p = extract_signal_profile(it)
+            if not MAJOR_POWER_RE.search(txt):
+                continue
+            if not MAJOR_STRATEGY_RE.search(txt) and not any(a in MAJOR_POWERS for a in p["actors"]):
+                continue
+            # 必须属于外交/战略/制裁/峰会/军事外交/政局等，排除纯软新闻
+            sig_types = "、".join(p["sig_types"])
+            if not any(k in sig_types for k in ["制裁", "外交", "联盟", "地缘", "军事", "内政", "热点"]):
+                continue
+            res.append(it)
+        ordered = sorted(res, key=signal_sort_key, reverse=True)
+        return ordered, []
+
+    # 区域热点与阵营动向
+    res = []
+    region_tags_map = {}
+    for it in items:
+        txt = f"{it.get('title','')} {it.get('title_zh','')} {it.get('summary','')} {it.get('region_tag','')}"
+        regions = classify_hot_regions(it)
+        orgs = extract_bloc_orgs(it)
+        p = extract_signal_profile(it)
+        sig_types = "、".join(p["sig_types"])
+
+        # 必须有热点区域或阵营组织，且属于安全/冲突/阵营/外交/制裁/军援等区域动向
+        if not regions and not orgs:
+            continue
+        if not any(k in sig_types for k in ["热点冲突", "地缘安全", "联盟/多边", "军事外交", "制裁", "外交"]):
+            continue
+        if region_focus != "全部区域热点" and region_focus not in regions:
+            continue
+        res.append(it)
+        region_tags_map[id(it)] = (regions or ["跨区域/阵营"], orgs)
+
+    def reg_sort(it):
+        p = extract_signal_profile(it)
+        t = core.item_time(it)
+        ts = t.timestamp() if t else 0
+        score = 0
+        if p["importance"] == "高":
+            score += 5
+        if any(k in "、".join(p["sig_types"]) for k in ["热点冲突", "地缘安全", "联盟/多边", "军事外交"]):
+            score += 3
+        if extract_bloc_orgs(it):
+            score += 2
+        return (score, ts)
+
+    ordered = sorted(res, key=reg_sort, reverse=True)
+    return ordered, [region_tags_map.get(id(x)) for x in ordered]
+
+
+def filter_mil_like_noise(ordered):
+    return ordered
 
 
 def render_signal_overview(signal_items):
@@ -611,6 +719,72 @@ def render_signal_overview(signal_items):
     )
 
 
+def render_scope_digest(scope, scoped_signals, region_meta=None):
+    if not scoped_signals:
+        return
+    if "总览" in scope:
+        profiles = [extract_signal_profile(it) for it in scoped_signals[:80]]
+        actor_c, type_c, tone_c = {}, {}, {}
+        for p in profiles:
+            for a in p["actors"][:1]:
+                actor_c[a] = actor_c.get(a, 0) + 1
+            for t in p["sig_types"][:2]:
+                type_c[t] = type_c.get(t, 0) + 1
+            tone_c[p["tone"]] = tone_c.get(p["tone"], 0) + 1
+        top_a = "、".join([f"{k}({v})" for k, v in sorted(actor_c.items(), key=lambda x: -x[1])[:5]]) or "暂无"
+        top_t = "、".join([f"{k}({v})" for k, v in sorted(type_c.items(), key=lambda x: -x[1])[:4]]) or "暂无"
+        hard_n = sum(v for k, v in tone_c.items() if "强硬" in k)
+        soft_n = sum(v for k, v in tone_c.items() if "缓和" in k)
+        st.markdown(
+            f'<div class="sig-ai-box">📌 <b>总览速览：</b>活跃主体：{html.escape(top_a)}；主要信号类型：{html.escape(top_t)}；'
+            f'强硬/对抗 {hard_n} 条，缓和/接触 {soft_n} 条，中性/观察 {len(scoped_signals)-hard_n-soft_n} 条。</div>',
+            unsafe_allow_html=True
+        )
+    elif "大国" in scope:
+        power_counts, target_counts, type_counts, tone_counts = {}, {}, {}, {}
+        for it in scoped_signals[:80]:
+            p = extract_signal_profile(it)
+            for a in p["actors"]:
+                if a in MAJOR_POWERS:
+                    power_counts[a] = power_counts.get(a, 0) + 1
+            for tg in p["targets"][:1]:
+                target_counts[tg] = target_counts.get(tg, 0) + 1
+            for stp in p["sig_types"][:2]:
+                type_counts[stp] = type_counts.get(stp, 0) + 1
+            tone_counts[p["tone"]] = tone_counts.get(p["tone"], 0) + 1
+        top_p = "、".join([f"{k}({v})" for k, v in sorted(power_counts.items(), key=lambda x: -x[1])[:6]]) or "暂无"
+        top_tg = "、".join([f"{k}({v})" for k, v in sorted(target_counts.items(), key=lambda x: -x[1])[:5]]) or "暂无"
+        top_type = "、".join([f"{k}({v})" for k, v in sorted(type_counts.items(), key=lambda x: -x[1])[:4]]) or "暂无"
+        hard_n = sum(v for k, v in tone_counts.items() if "强硬" in k)
+        soft_n = sum(v for k, v in tone_counts.items() if "缓和" in k)
+        st.markdown(
+            f'<div class="sig-ai-box">🏛️ <b>大国视角速览：</b>主要大国主体：{html.escape(top_p)}；'
+            f'主要针对对象：{html.escape(top_tg)}；大国动作类型：{html.escape(top_type)}；'
+            f'强硬/对抗 {hard_n} 条，缓和/接触 {soft_n} 条。</div>',
+            unsafe_allow_html=True
+        )
+    else:
+        region_counts, org_counts, tone_counts = {}, {}, {}
+        for idx, it in enumerate(scoped_signals[:100]):
+            regions = classify_hot_regions(it) or ["跨区域"]
+            orgs = extract_bloc_orgs(it)
+            for rg in regions:
+                region_counts[rg] = region_counts.get(rg, 0) + 1
+            for og in orgs:
+                org_counts[og] = org_counts.get(og, 0) + 1
+            p = extract_signal_profile(it)
+            tone_counts[p["tone"]] = tone_counts.get(p["tone"], 0) + 1
+        top_r = "、".join([f"{k}({v})" for k, v in sorted(region_counts.items(), key=lambda x: -x[1])[:5]]) or "暂无"
+        top_o = "、".join([f"{k}({v})" for k, v in sorted(org_counts.items(), key=lambda x: -x[1])[:5]]) or "暂无"
+        hard_n = sum(v for k, v in tone_counts.items() if "强硬" in k)
+        soft_n = sum(v for k, v in tone_counts.items() if "缓和" in k)
+        st.markdown(
+            f'<div class="sig-ai-box">🌏 <b>区域热点与阵营速览：</b>热点区域分布：{html.escape(top_r)}；'
+            f'阵营/多边组织动向：{html.escape(top_o)}；区域强硬/对抗 {hard_n} 条，缓和/斡旋 {soft_n} 条。</div>',
+            unsafe_allow_html=True
+        )
+
+
 def render_signal_card(it, prefix="sig", show_sim=False, zh_title=None):
     raw = str(it.get("title", "无标题")).replace("\n", " ").strip()
     zh = zh_title or it.get("title_zh") or (core.translate_titles((raw,))[0] if raw else raw)
@@ -621,6 +795,8 @@ def render_signal_card(it, prefix="sig", show_sim=False, zh_title=None):
     src_info = core.get_source_level(raw, src)
     k = core.stable_key(f"{prefix}|{raw}|{url}")
     p = extract_signal_profile(it)
+    regions = classify_hot_regions(it)
+    orgs = extract_bloc_orgs(it)
 
     with st.container(border=True):
         st.subheader(f"🌐 {zh}")
@@ -636,6 +812,10 @@ def render_signal_card(it, prefix="sig", show_sim=False, zh_title=None):
             f'<span class="badge badge-mid">基调：{p["tone"]}</span>'
             f'<span class="badge badge-low">重要性：{p["importance"]}</span>'
         )
+        if regions:
+            badges += f'<span class="badge badge-low">热点区域：{"、".join(regions)}</span>'
+        if orgs:
+            badges += f'<span class="badge badge-low">阵营/组织：{"、".join(orgs[:3])}</span>'
         if show_sim and it.get("similarity") is not None:
             badges += f'<span class="badge badge-high">匹配 {float(it["similarity"])*100:.1f}%</span>'
         st.markdown(badges, unsafe_allow_html=True)
@@ -1053,7 +1233,7 @@ if module == "📊 情报大屏":
     else:
         st.info("暂无符合筛选条件的数据。")
 
-# ---------------- 2. 📈 全球情报分析（全球对外政治信号 + AI分析判断） ----------------
+# ---------------- 2. 📈 全球情报分析 ----------------
 elif module == "📈 全球情报分析":
     st.subheader("📈 全球情报分析（全球对外政治信号与AI研判）")
     st.caption("聚焦全球所有国家对外放出的政治、外交、战略与安全信号，并给出AI分析判断；已排除中国国内经济/地方政务与装备调动。")
@@ -1074,72 +1254,106 @@ elif module == "📈 全球情报分析":
                 horizontal=True,
                 key="global_analysis_scope"
             )
-            scoped_signals = filter_signals_by_scope(signal_items, scope)
-            st.caption(f"当前视角纳入 {len(scoped_signals)} 条对外政治信号（已排除国内经济/地方政务与装备调动）")
 
-            # 视角内结构化速览
-            scope_profiles = [extract_signal_profile(it) for it in scoped_signals[:60]]
-            actor_c, type_c, tone_c = {}, {}, {}
-            for p in scope_profiles:
-                for a in p["actors"][:1]:
-                    actor_c[a] = actor_c.get(a, 0) + 1
-                for t in p["sig_types"][:2]:
-                    type_c[t] = type_c.get(t, 0) + 1
-                tone_c[p["tone"]] = tone_c.get(p["tone"], 0) + 1
-            top_a = "、".join([f"{k}({v})" for k, v in sorted(actor_c.items(), key=lambda x: -x[1])[:5]]) or "暂无"
-            top_t = "、".join([f"{k}({v})" for k, v in sorted(type_c.items(), key=lambda x: -x[1])[:4]]) or "暂无"
-            hard_n = sum(v for k, v in tone_c.items() if "强硬" in k)
-            soft_n = sum(v for k, v in tone_c.items() if "缓和" in k)
-            st.markdown(
-                f'<div class="sig-ai-box">📌 <b>当前视角结构化速览：</b>活跃主体：{html.escape(top_a)}；主要信号类型：{html.escape(top_t)}；'
-                f'强硬/对抗 {hard_n} 条，缓和/接触 {soft_n} 条，中性/观察 {len(scoped_signals)-hard_n-soft_n} 条。</div>',
-                unsafe_allow_html=True
-            )
-
-            c1, c2 = st.columns(2)
-            with c1:
-                if st.button("🧠 生成/更新全球政治信号AI分析判断", type="primary", width="stretch", key="btn_gen_global_report") and consume_llm():
-                    with st.spinner("正在整合全球对外政治信号并生成AI分析判断..."):
-                        ai_items = [enrich_signal_item_for_ai(it) for it in scoped_signals[:50]]
-                        st.session_state["deep_report"] = core.generate_deep_daily_report(
-                            ai_items,
-                            f"{scope}：全球各国对外政治信号、外交战略意图与AI分析判断（排除国内经济与装备调动）"
-                        )
-            with c2:
-                if not READONLY and st.session_state.get("deep_report") and st.button("📥 保存历史库", width="stretch", key="btn_save_global_report"):
-                    core.save_deep_report_to_history(st.session_state["deep_report"], scope)
-                    st.success("已保存")
-                    st.rerun()
-
-            rep = st.session_state.get("deep_report")
-            if rep:
-                st.download_button(
-                    "📥 分析 Markdown",
-                    core.make_brief_markdown("全球对外政治信号分析", scoped_signals, rep),
-                    "global_political_signals.md",
-                    width="stretch",
-                    key="dl_md_global_report"
+            region_focus = "全部区域热点"
+            if "区域" in scope:
+                region_focus = st.selectbox(
+                    "热点区域细分",
+                    ["全部区域热点", "俄乌与欧洲", "中东与红海", "印太与台海南海", "美洲与非洲拉美"],
+                    key="signal_region_focus"
                 )
-                st.download_button(
-                    "📄 分析 Word",
-                    core.make_docx_bytes("全球对外政治信号分析", scoped_signals, rep),
-                    "global_political_signals.docx",
-                    width="stretch",
-                    key="dl_docx_global_report"
-                )
-                render_formal(scoped_signals[:30], "全球对外政治信号分析", rep, key_prefix="global_report_formal")
-                st.markdown(rep)
-                render_conf(rep)
 
-            with st.expander("📊 趋势 / 主体分布 / 类型分布", expanded=False):
-                dates = [core.item_time(it).date() for it in scoped_signals if core.item_time(it)]
-                if dates:
-                    tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
-                    st.plotly_chart(px.area(tdf, x="date", y="数量", title="政治信号趋势"), width="stretch")
+            scope_key = {"🌍 全球对外政治信号总览": "overview", "🏛️ 大国战略与外交信号": "powers", "🌏 区域热点与阵营动向": "regions"}[scope]
+            report_key = f"global_signal_report_{scope_key}"
+
+            scoped_signals, region_meta = filter_signals_by_scope(signal_items, scope, region_focus)
+
+            if not scoped_signals:
+                st.warning("当前视角下暂无匹配信号。可切换视角或放宽筛选条件，不会用全部数据冒充该视角。")
+            else:
+                st.caption(
+                    f"当前视角纳入 {len(scoped_signals)} 条信号（总库政治信号 {len(signal_items)} 条；"
+                    f"已按视角规则过滤：{'全部对外政治信号' if scope_key=='overview' else '仅主要大国战略外交信号' if scope_key=='powers' else f'仅区域热点与阵营动向（{region_focus}）'}；已排除国内经济/地方政务与装备调动）"
+                )
+
+                render_scope_digest(scope, scoped_signals, region_meta)
+
+                c1, c2 = st.columns(2)
+                with c1:
+                    btn_label = f"🧠 生成/更新「{scope}」AI分析判断"
+                    if st.button(btn_label, type="primary", width="stretch", key=f"btn_gen_global_report_{scope_key}") and consume_llm():
+                        with st.spinner(f"正在按「{scope}」视角整合信号并生成AI分析判断..."):
+                            if scope_key == "overview":
+                                extra = "[视角:全球对外政治信号总览]"
+                                scope_desc = "全球对外政治信号总览：各国对外政治、外交、战略与安全信号全局研判（不限定单一区域，排除国内经济与装备调动）"
+                                ai_src = [enrich_signal_item_for_ai(it, extra) for it in scoped_signals[:50]]
+                            elif scope_key == "powers":
+                                extra = "[视角:主要大国战略与外交信号]"
+                                scope_desc = "主要大国战略与外交信号专题：聚焦美国/中国/俄罗斯/欧盟/北约/英国/法国/德国/日本/印度等主要大国的元首/外交部/防长表态、制裁博弈、峰会外交、军援威慑与双边多边战略动向（排除纯小国地方事件与国内经济）"
+                                ai_src = [enrich_signal_item_for_ai(it, extra) for it in scoped_signals[:50]]
+                            else:
+                                extra = f"[视角:区域热点与阵营动向][区域细分:{region_focus}]"
+                                scope_desc = f"区域热点与阵营动向专题（{region_focus}）：聚焦俄乌与欧洲、中东与红海、印太与台海南海、朝鲜半岛、美洲与非洲拉美等热点冲突、区域安全、阵营站队、军援制裁与北约/欧盟/东盟/联合国/阿盟/非盟/金砖/上合等阵营多边动向研判（排除国内经济与纯大国总览式泛论）"
+                                ai_src = []
+                                for it in scoped_signals[:50]:
+                                    rg_hits = classify_hot_regions(it) or ["跨区域"]
+                                    og_hits = extract_bloc_orgs(it)
+                                    ai_src.append(enrich_signal_item_for_ai(it, f"{extra}[命中区域:{'、'.join(rg_hits)}][阵营组织:{'、'.join(og_hits) if og_hits else '无'}]"))
+                            st.session_state[report_key] = core.generate_deep_daily_report(ai_src, scope_desc)
+                with c2:
+                    if not READONLY and st.session_state.get(report_key) and st.button("📥 保存历史库", width="stretch", key=f"btn_save_global_report_{scope_key}"):
+                        core.save_deep_report_to_history(st.session_state[report_key], scope)
+                        st.success("已保存")
+                        st.rerun()
+
+                rep = st.session_state.get(report_key)
+                if rep:
+                    st.download_button(
+                        "📥 当前视角分析 Markdown",
+                        core.make_brief_markdown(f"全球政治信号分析-{scope}", scoped_signals, rep),
+                        f"global_political_signals_{scope_key}.md",
+                        width="stretch",
+                        key=f"dl_md_global_report_{scope_key}"
+                    )
+                    st.download_button(
+                        "📄 当前视角分析 Word",
+                        core.make_docx_bytes(f"全球政治信号分析-{scope}", scoped_signals, rep),
+                        f"global_political_signals_{scope_key}.docx",
+                        width="stretch",
+                        key=f"dl_docx_global_report_{scope_key}"
+                    )
+                    render_formal(scoped_signals[:30], f"全球政治信号分析-{scope}", rep, key_prefix=f"global_report_formal_{scope_key}")
+                    st.markdown(rep)
+                    render_conf(rep)
+                else:
+                    st.caption("当前视角尚未生成专属内参，点击上方按钮生成；切换视角会显示各自独立的报告，不会串用。")
+
+                with st.expander("📊 当前视角趋势 / 分布", expanded=False):
+                    dates = [core.item_time(it).date() for it in scoped_signals if core.item_time(it)]
+                    if dates:
+                        tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
+                        st.plotly_chart(px.area(tdf, x="date", y="数量", title=f"「{scope}」信号趋势"), width="stretch")
+
+                if scope_key == "regions":
+                    # 区域视角按热点区域分组展示
+                    grouped = {}
+                    for it in scoped_signals:
+                        regs = classify_hot_regions(it) or ["跨区域/阵营"]
+                        for rg in regs:
+                            grouped.setdefault(rg, []).append(it)
+                    with st.container(border=True):
+                        st.markdown("### 📋 区域热点与阵营动向信号明细")
+                        for rg, rg_items in sorted(grouped.items(), key=lambda x: -len(x[1])):
+                            with st.expander(f"📍 {rg}（{len(rg_items)} 条）", expanded=(rg == (region_focus if region_focus != "全部区域热点" else list(grouped.keys())[0]))):
+                                render_signal_paged(rg_items, f"region_{core.stable_key(rg)}", export_title=f"区域热点信号-{rg}")
+                else:
+                    with st.container(border=True):
+                        st.markdown(f"### 📋 {scope} 明细")
+                        render_signal_paged(scoped_signals, f"scope_{scope_key}", export_title=f"全球政治信号-{scope}")
 
         with st.container(border=True):
-            st.markdown("### 📋 全球对外政治信号明细（含AI信号分析判断）")
-            st.caption("每张卡片均已拆解：信号主体 · 信号类型 · 释放对象 · 基调 · 重要性 · AI信号分析判断；可点『🧠 AI深度研判』继续深挖。")
+            st.markdown("### 📋 全部全球对外政治信号（总清单）")
+            st.caption("每张卡片均已拆解：信号主体 · 信号类型 · 释放对象 · 基调 · 重要性 · 热点区域/阵营 · AI信号分析判断。")
             render_signal_paged(signal_items, "global_signals", export_title="全球对外政治信号清单")
 
 # ---------------- 3. 🇯🇵 日本全动态 ----------------
@@ -1368,4 +1582,10 @@ elif module == "📈 推送审计":
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("推送日志数", len(logs))
     c2.metric("库内情报", len(all_data))
-    c3
+    c3.metric("待验证台账", pending_cnt)
+    c4.metric("到期台账", len(due_rows))
+    if logs:
+        st.dataframe(pd.DataFrame(logs), width="stretch")
+    else:
+        st.info("暂无推送日志。")
+    st.warning("如密钥曾在截图或公开渠道暴露，请立即轮换 Supabase Key、DeepSeek API Key 和 WECOM_WEBHOOK。")
