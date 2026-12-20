@@ -5,7 +5,6 @@ import time
 import html
 from datetime import datetime
 import pandas as pd
-import requests
 import streamlit as st
 
 st.set_page_config(page_title="全球政军情报指挥中心", page_icon="🌍", layout="wide")
@@ -53,6 +52,7 @@ if not st.session_state.logged_in:
 # ================= 登录后才导入重型模块 =================
 import plotly.express as px
 import streamlit.components.v1 as components
+import requests
 from jobs import intel_core as core
 
 core.init_runtime()
@@ -99,7 +99,7 @@ def consume_llm():
     return True
 
 
-# ================= 严格装备调动口径判断 =================
+# ================= 装备调动严格口径 =================
 MIL_EQUIP_TYPES = {
     "航母", "舰艇", "驱逐舰", "护卫舰", "巡洋舰", "潜艇", "核潜艇",
     "战机", "战斗机", "轰炸机", "军机", "导弹", "弹道导弹", "巡航导弹", "高超音速导弹",
@@ -170,7 +170,7 @@ def is_mil_item(it):
     return bool(MIL_KEYWORDS_RE.search(title_txt))
 
 
-# ================= 具体型号与位置 =================
+# ================= 具体型号与坐标解析 =================
 MODEL_PATTERNS = [
     (r"福特号|杰拉尔德[·.]?福特|Gerald\s*R?\.?\s*Ford|CVN[-\s]?78", "福特号航母 (CVN-78)"),
     (r"尼米兹号|Nimitz|CVN[-\s]?68", "尼米兹号航母 (CVN-68)"),
@@ -310,7 +310,7 @@ def extract_mil_details(it):
     equip_type = refine_equip_type(it, txt)
     model = extract_equip_model(it, equip_type)
     location, lat, lon = resolve_location(it.get("mil_location"), txt)
-    next_move = str(it.get("mil_next_move") or "").strip() or "待智能研判（点击下方『🧠 智能研判』生成具体去向）"
+    next_move = str(it.get("mil_next_move") or "").strip() or "待智能研判（点击『🧠 智能研判』生成具体去向）"
     target = str(it.get("mil_target") or "").strip() or "待研判"
     analysis = str(it.get("summary") or "").strip() or title_zh
     return {
@@ -638,7 +638,7 @@ def filter_signals_by_scope(items, scope, region_focus="全部区域热点", pow
     return sorted(res, key=reg_sort, reverse=True)
 
 
-# ================= 增强版智能研判（领域自适应 + 全面准确） =================
+# ================= 领域自适应智能研判 =================
 TECH_BIZ_RE = re.compile(
     r"SpaceX|Tesla|特斯拉|马斯克|Elon\s*Musk|Nvidia|英伟达|黄仁勋|OpenAI|苹果|微软|谷歌|Meta|"
     r"芯片|半导体|AI算力|人工智能|合并|并购|收购|融资|上市|IPO|财报|营收|净利润|市值|股价|反垄断|监管调查|星链|Starlink|星盾|Starshield",
@@ -1256,8 +1256,8 @@ def render_mil_overview(items):
     st.markdown("#### 📋 装备具体位置与动向清单")
     st.caption("紧凑卡片展示：具体型号 · 当前位置 · 下一步去向 · 针对目标 · 分析判断。")
     for d in details:
-        raw = d["raw"]
-        url = str(raw.get("url") or "")
+        raw_it = d["raw"]
+        url = str(raw_it.get("url") or "")
         k = core.stable_key(f"mil_detail|{d['model']}|{d['location']}|{d['title']}")
         with st.container(border=True):
             st.markdown(
@@ -1283,9 +1283,9 @@ def render_mil_overview(items):
                 ak = f"assess_{k}"
                 if st.button("🧠 补充研判", key=f"btn_mil_a_{k}", width="stretch") and consume_llm():
                     with st.spinner("正在生成全面装备调度研判..."):
-                        raw_title = str(raw.get("title") or d["title"])
+                        raw_title = str(raw_it.get("title") or d["title"])
                         txt, _ = core.fetch_article_content_with_cache(url, raw_title)
-                        st.session_state[ak] = run_smart_assessment(raw, txt or d["analysis"], force_mil=True)
+                        st.session_state[ak] = run_smart_assessment(raw_it, txt or d["analysis"], force_mil=True)
             with c3:
                 with st.expander("查看完整判断", expanded=False):
                     st.markdown(d["analysis"])
@@ -1598,4 +1598,116 @@ elif module == "💬 AI 参谋":
         with qcols[i]:
             if st.button(text, key=f"quick_q_{i}", width="stretch"):
                 st.session_state["assistant_prompt_to_run"] = text
-    for m in st.session
+    for m in st.session_state.messages:
+        with st.chat_message(m["role"]):
+            st.markdown(m["content"])
+            if m.get("citations"):
+                with st.expander("📎 引用来源"):
+                    for c in m["citations"]:
+                        st.markdown(f"**[{c['idx']}] {c['title']}** | {c['source']} | {c['time']} | [原文]({c['url']})")
+    prompt = st.chat_input("例如：全球今天释放了哪些重要对外政治信号？")
+    if not prompt:
+        prompt = st.session_state.pop("assistant_prompt_to_run", None)
+    if prompt:
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
+        with st.chat_message("assistant"):
+            res = core.rag_answer(prompt, st.session_state.messages[:-1])
+            st.markdown(res["answer"])
+            if res.get("citations"):
+                with st.expander("📎 引用来源"):
+                    for c in res["citations"]:
+                        st.markdown(f"**[{c['idx']}] {c['title']}** | {c['source']} | {c['time']} | [原文]({c['url']})")
+        st.session_state.messages.append({
+            "role": "assistant",
+            "content": res["answer"],
+            "citations": res.get("citations", []),
+        })
+
+# ---------------- 10. 📒 判断台账 ----------------
+elif module == "📒 判断台账":
+    st.subheader("📒 判断台账与回测")
+    rows = core.fetch_ledger(100)
+    if not rows:
+        st.info("暂无判断台账。请先在情报卡片点击『🧠 智能研判』，再点『📌 存入判断台账』。")
+    else:
+        st.download_button(
+            "📊 导出判断台账 Excel",
+            data=core.make_excel_bytes("判断台账与回测", [], ledger_rows=rows),
+            file_name="assessment_ledger.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            width="stretch",
+            key="dl_ledger_xlsx",
+        )
+        st.divider()
+        for idx, r in enumerate(rows[:50], 1):
+            lid = r.get("id") or f"idx{idx}"
+            with st.container(border=True):
+                st.markdown(f"**{r.get('title', '')}**")
+                st.caption(f"状态：{r.get('status')} | 置信度：{r.get('confidence')} | 窗口：{r.get('time_window')}")
+                if r.get("verification_hint"):
+                    st.markdown(f'<div class="hint-box">🧪 验证建议：{r["verification_hint"]}</div>', unsafe_allow_html=True)
+                with st.expander("查看研判全文"):
+                    st.markdown(str(r.get("assessment", "")))
+                if not READONLY:
+                    c1, c2, c3 = st.columns([2, 1, 1])
+                    with c1:
+                        ns = st.selectbox(
+                            "更新状态", ["待验证", "已验证", "证伪", "部分正确"],
+                            index=["待验证", "已验证", "证伪", "部分正确"].index(r.get("status", "待验证")) if r.get("status") in ["待验证", "已验证", "证伪", "部分正确"] else 0,
+                            key=f"st_{lid}"
+                        )
+                    with c2:
+                        if st.button("保存", key=f"sv_{lid}", width="stretch"):
+                            core.update_ledger_status(r.get("id"), ns)
+                            st.rerun()
+                    with c3:
+                        if st.button("⏰ 延后7天", key=f"sn_{lid}", width="stretch"):
+                            core.snooze_ledger(r.get("id"), 7)
+                            st.rerun()
+
+# ---------------- 11. 📮 订阅管理 ----------------
+elif module == "📮 订阅管理":
+    st.subheader("📮 订阅管理")
+    if not READONLY:
+        nm = st.text_input("订阅名称", placeholder="例如：全球政治信号/航母导弹调动", key="sub_name")
+        kw = st.text_input("关键词", placeholder="政治信号, 外交, 制裁, 航母, 导弹", key="sub_keywords")
+        tp = st.text_input("主题标签", placeholder="外交政治", key="sub_topics")
+        rg = st.text_input("区域标签", placeholder="全球", key="sub_regions")
+        if st.button("➕ 保存订阅", type="primary", key="btn_save_sub"):
+            if nm.strip() and core.save_subscription(nm, kw, tp, rg, 2, True, True):
+                st.success("✅ 已保存")
+                st.rerun()
+    st.divider()
+    for s in core.fetch_subscriptions():
+        sid = s.get("id")
+        with st.container(border=True):
+            st.markdown(f"**{s.get('name')}** | 启用：{s.get('enabled')} | 关键词：{s.get('keywords')}")
+            if not READONLY and st.button("🗑️ 删除", key=f"del_sub_{sid}", width="stretch"):
+                core.delete_subscription(sid)
+                st.rerun()
+
+# ---------------- 12. 📈 推送审计 ----------------
+elif module == "📈 推送审计":
+    st.subheader("📈 推送与系统审计")
+    logs = []
+    if core.BASE_URL:
+        try:
+            logs = core.SESSION.get(
+                f"{core.BASE_URL}/push_logs?select=*&order=pushed_at.desc&limit=100",
+                headers=core.HEADERS,
+                timeout=10
+            ).json()
+        except Exception:
+            pass
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("推送日志数", len(logs))
+    c2.metric("库内情报", len(all_data))
+    c3.metric("待验证台账", pending_cnt)
+    c4.metric("到期台账", len(due_rows))
+    if logs:
+        st.dataframe(pd.DataFrame(logs), width="stretch")
+    else:
+        st.info("暂无推送日志。")
+    st.warning("如密钥曾在截图或公开渠道暴露，请立即轮换 Supabase Key、DeepSeek API Key 和 WECOM_WEBHOOK。")
