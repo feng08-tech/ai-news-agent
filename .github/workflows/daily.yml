@@ -2,7 +2,6 @@ name: daily-push
 
 on:
   schedule:
-    # 每天 UTC 00:00 = 北京时间 08:00
     - cron: "0 0 * * *"
   workflow_dispatch:
 
@@ -46,7 +45,7 @@ jobs:
           SITE_URL: ${{ secrets.SITE_URL }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           PYTHONPATH: ${{ github.workspace }}
-        run: python daily_digest.py
+        run: python -u daily_digest.py
 
       - name: Notify WeCom on failure
         if: failure()
