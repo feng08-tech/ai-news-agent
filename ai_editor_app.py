@@ -721,4 +721,374 @@ def load_dashboard_data():
 try:
     all_data, history_data, internals, due_rows, pending_cnt, gh_status = load_dashboard_data()
 except Exception as e:
-    st
+    st.error(f"数据加载失败，稍后重试: {e}")
+    all_data, history_data, internals, due_rows, pending_cnt, gh_status = [], [], [], [], 0, None
+
+sources_list = sorted({str(x.get("source","")) for x in all_data if x.get("source")})[:30] if all_data else []
+
+with st.sidebar:
+    st.header("📊 系统监控")
+    st.caption(f"库内：{len(all_data)} 条 | AI调用：{st.session_state.llm_calls}/{MAX_DAILY_LLM}")
+    if gh_status:
+        st.caption(f"Actions：{gh_status.get('conclusion')} | {gh_status.get('updated_at')}")
+        if gh_status.get("url"): st.link_button("查看 Actions", gh_status["url"], width="stretch")
+    if due_rows: st.warning(f"🔔 判断台账 {len(due_rows)} 条到期")
+    st.divider(); st.header("🎛️ 筛选")
+    filter_days = st.select_slider("时间范围", options=[0,1,3,7,14,30,90], value=0, format_func=lambda x: "全部" if x == 0 else f"近{x}天")
+    selected_sources = st.multiselect("信源", sources_list, default=[])
+    min_rank_label = st.selectbox("最低信源等级", ["全部","主流媒体及以上","通讯社/官方","仅官方"])
+    min_rank = {"全部":0,"主流媒体及以上":2,"通讯社/官方":3,"仅官方":4}[min_rank_label]
+    sort_by = st.selectbox("排序", ["最新优先","热度优先","相关性优先"])
+    page_size = st.selectbox("每页条数", [5,10,20], index=1)
+    st.checkbox("🔗 只读分享模式", key="readonly_mode")
+    READONLY = bool(st.session_state.get("readonly_mode", False))
+    if not READONLY and st.button("🔔 测试企业微信", width="stretch", key="btn_test_wecom"):
+        st.success("已发送" if core.send_to_wecom("### 🔔 测试\n> 微信通道正常") == "success" else "发送失败")
+    if st.button("🚪 退出登录", width="stretch", key="btn_logout"):
+        st.session_state.logged_in = False; st.rerun()
+
+def render_conf(text):
+    meta = core.parse_assessment_meta(str(text or ""))
+    b = []
+    if meta.get("confidence"): b.append(f'<span class="badge badge-high">置信度：{meta["confidence"]}</span>')
+    if meta.get("urgency"): b.append(f'<span class="badge badge-mid">紧迫度：{meta["urgency"]}</span>')
+    if meta.get("time_window"): b.append(f'<span class="badge badge-low">窗口：{meta["time_window"]}</span>')
+    if b: st.markdown("".join(b), unsafe_allow_html=True)
+
+def render_formal(items, title, report="", key_prefix=None):
+    if not items: return
+    hc = core.make_formal_html_report(title, items[:30], report or "")
+    tk = key_prefix or core.stable_key(f"{title}|{(report or '')[:20]}")
+    c1, c2 = st.columns(2)
+    with c1:
+        st.download_button("🌐 下载正式 HTML", data=hc.encode("utf-8"), file_name=f"report_{core.stable_key(title)}.html", mime="text/html", width="stretch", key=f"dl_html_{tk}")
+    with c2:
+        if st.button("👁️ 预览正式 HTML", key=f"prev_html_btn_{tk}", width="stretch"):
+            st.session_state[f"html_{tk}"] = hc
+    if f"html_{tk}" in st.session_state:
+        components.html(st.session_state[f"html_{tk}"], height=650, scrolling=True)
+
+def render_paged(items, prefix, show_sim=False, page_key=None, export_title="专业简报", include_formal=True, force_mil=False):
+    pk = page_key or f"page_{prefix}"
+    filtered = core.apply_filters(items, filter_days, selected_sources, min_rank, sort_by)
+    if not filtered:
+        st.info("当前筛选条件下暂无结果。"); return
+    max_p = max(1, math.ceil(len(filtered) / page_size))
+    page = min(st.session_state.get(pk, 1), max_p); st.session_state[pk] = page
+    st.caption(f"共 {len(filtered)} 条 | 第 {page}/{max_p} 页")
+    c1, c2, c3 = st.columns([1, 2, 1])
+    with c1:
+        if st.button("⬅️ 上一页", key=f"prev_{pk}", width="stretch"):
+            st.session_state[pk] = max(1, page - 1); st.rerun()
+    with c3:
+        if st.button("下一页 ➡️", key=f"next_{pk}", width="stretch"):
+            st.session_state[pk] = min(max_p, page + 1); st.rerun()
+    with c2:
+        st.download_button("📥 Markdown", core.make_brief_markdown(export_title, filtered[:30]), f"{prefix}.md", width="stretch", key=f"dl_md_{prefix}")
+        st.download_button("📄 Word", core.make_docx_bytes(export_title, filtered[:30]), f"{prefix}.docx", width="stretch", key=f"dl_docx_{prefix}")
+        st.download_button("📊 Excel", core.make_excel_bytes(export_title, filtered[:100]), f"{prefix}.xlsx", width="stretch", key=f"dl_xlsx_{prefix}")
+    if include_formal:
+        render_formal(filtered[:30], export_title, key_prefix=f"fmt_{prefix}")
+    start = (page - 1) * page_size
+    page_items = filtered[start:start + page_size]
+    missing = [i for i, it in enumerate(page_items) if not it.get("title_zh") and re.search(r"[a-zA-Z]{4,}", str(it.get("title","")))]
+    zh_list = core.translate_titles(tuple([str(page_items[i].get("title","")).strip() for i in missing])) if missing else []
+    zh_map = {missing[i]: zh_list[i] for i in range(min(len(missing), len(zh_list)))}
+    for i, it in enumerate(page_items):
+        raw = str(it.get("title","无标题")).replace("\n"," ").strip()
+        zh = it.get("title_zh") or zh_map.get(i) or (core.translate_titles((raw,))[0] if raw else raw)
+        src = it.get("source","未知"); url = it.get("url","")
+        pub = str(it.get("published_at") or it.get("seendate") or "")[:16]
+        ents = core.parse_entities(it.get("entities")); src_info = core.get_source_level(raw, src)
+        k = core.stable_key(f"{prefix}_{start+i}|{raw}|{url}"); mil_flag = force_mil or is_mil_item(it)
+        with st.container(border=True):
+            st.subheader(f"📰 {zh}")
+            if zh and zh != raw: st.caption(f"原文：{raw}")
+            badges = f'<span class="badge {src_info["css"]}">{html.escape(str(src_info["label"]))} · {html.escape(str(src_info["media"]))}</span><span class="badge badge-low">来源：{html.escape(str(src))}</span>'
+            detail = None
+            if mil_flag:
+                detail = extract_mil_details(it)
+                badges += f'<span class="badge badge-mid">型号：{html.escape(str(detail["model"]))}</span><span class="badge badge-low">位置：{html.escape(str(detail["location"]))}</span>'
+            else:
+                p = extract_signal_profile(it)
+                badges += f'<span class="badge badge-mid">主体：{html.escape(str(p["actors"][0] if p["actors"] else "多国"))}</span>'
+            if show_sim and it.get("similarity") is not None:
+                badges += f'<span class="badge badge-high">匹配 {float(it["similarity"])*100:.1f}%</span>'
+            st.markdown(badges, unsafe_allow_html=True); st.caption(f"🕒 {pub or '未知'}")
+            if mil_flag and detail:
+                st.warning(f"📍 **当前位置：** {detail['location']} | 🧭 **下一步去向：** {detail['next_move']} | 🎯 **针对目标：** {detail['target']}")
+            if it.get("summary"): st.info(f"🤖 **摘要：** {it['summary']}")
+            if ents: st.markdown("".join([f'<span class="tag-entity">{e.get("text")}({e.get("label")})</span>' for e in ents[:10]]), unsafe_allow_html=True)
+            c1, c2, c3, c4 = st.columns(4)
+            with c1:
+                if url: st.link_button("🔗 原文", url, width="stretch")
+            ak = f"assess_{k}"
+            with c2:
+                if st.button("🧠 智能研判", key=f"btn_a_{k}", width="stretch", type="primary") and consume_llm():
+                    with st.spinner("正在生成全面结构化研判..."):
+                        try:
+                            txt, _ = core.fetch_article_content_with_cache(url, raw)
+                        except Exception:
+                            txt = ""
+                        st.session_state[ak] = run_smart_assessment(it, txt or it.get("summary",""), force_mil=force_mil)
+            with c3:
+                if st.button("🕵️‍♂️ 多源验证", key=f"btn_c_{k}", width="stretch") and consume_llm():
+                    with st.spinner("正在多源验证..."):
+                        rel = core.fetch_google_rss(zh[:50], True, 5) or core.fetch_google_rss(zh[:50], False, 5)
+                        st.session_state[f"cross_{k}"] = core.analyze_multi_source(zh, tuple([raw] + [x.get("title","") for x in rel[:5]]))
+            with c4:
+                if not READONLY and st.button("📱 微信", key=f"btn_p_{k}", width="stretch"):
+                    st.success("已推送" if core.send_to_wecom(f"【情报】{zh}\n> {it.get('summary','')[:150]}\n[原文]({url})") == "success" else "推送失败")
+            if ak in st.session_state:
+                with st.container(border=True):
+                    st.markdown(st.session_state[ak]); render_conf(st.session_state[ak])
+                    if not READONLY and st.button("📌 存入判断台账", key=f"btn_l_{k}", width="stretch"):
+                        st.success("✅ 已存入台账" if core.save_assessment_to_ledger(it, st.session_state[ak]) else "❌ 保存失败")
+            if f"cross_{k}" in st.session_state:
+                with st.container(border=True):
+                    st.markdown("### 📊 多源交叉验证"); st.markdown(st.session_state[f"cross_{k}"])
+
+def render_signal_paged(items, prefix, page_key=None, export_title="全球对外政治信号清单"):
+    pk = page_key or f"page_{prefix}"
+    filtered = core.apply_filters(items, filter_days, selected_sources, min_rank, sort_by)
+    if not filtered:
+        st.info("当前筛选条件下暂无政治信号。"); return
+    max_p = max(1, math.ceil(len(filtered) / page_size))
+    page = min(st.session_state.get(pk, 1), max_p); st.session_state[pk] = page
+    st.caption(f"共 {len(filtered)} 条 | 第 {page}/{max_p} 页")
+    c1, c2, c3 = st.columns([1, 2, 1])
+    with c1:
+        if st.button("⬅️ 上一页", key=f"prev_{pk}", width="stretch"):
+            st.session_state[pk] = max(1, page - 1); st.rerun()
+    with c3:
+        if st.button("下一页 ➡️", key=f"next_{pk}", width="stretch"):
+            st.session_state[pk] = min(max_p, page + 1); st.rerun()
+    with c2:
+        st.download_button("📥 Markdown", core.make_brief_markdown(export_title, filtered[:30]), f"{prefix}.md", width="stretch", key=f"dl_md_{prefix}")
+        st.download_button("📄 Word", core.make_docx_bytes(export_title, filtered[:30]), f"{prefix}.docx", width="stretch", key=f"dl_docx_{prefix}")
+        st.download_button("📊 Excel", core.make_excel_bytes(export_title, filtered[:100]), f"{prefix}.xlsx", width="stretch", key=f"dl_xlsx_{prefix}")
+    render_formal(filtered[:30], export_title, key_prefix=f"fmt_{prefix}")
+    start = (page - 1) * page_size
+    page_items = filtered[start:start + page_size]
+    missing = [i for i, it in enumerate(page_items) if not it.get("title_zh") and re.search(r"[a-zA-Z]{4,}", str(it.get("title","")))]
+    zh_list = core.translate_titles(tuple([str(page_items[i].get("title","")).strip() for i in missing])) if missing else []
+    zh_map = {missing[i]: zh_list[i] for i in range(min(len(missing), len(zh_list)))}
+    for i, it in enumerate(page_items):
+        raw = str(it.get("title","无标题")).replace("\n"," ").strip()
+        zh = it.get("title_zh") or zh_map.get(i) or (core.translate_titles((raw,))[0] if raw else raw)
+        src, url = it.get("source","未知"), it.get("url","")
+        pub = str(it.get("published_at") or it.get("seendate") or "")[:16]
+        ents, src_info = core.parse_entities(it.get("entities")), core.get_source_level(raw, src)
+        k = core.stable_key(f"{prefix}_{start+i}|{raw}|{url}")
+        p, regions, orgs = extract_signal_profile(it), classify_hot_regions(it), extract_bloc_orgs(it)
+        with st.container(border=True):
+            st.subheader(f"🌐 {zh}")
+            if zh and zh != raw: st.caption(f"原文：{raw}")
+            badges = (
+                f'<span class="badge {src_info["css"]}">{html.escape(str(src_info["label"]))} · {html.escape(str(src_info["media"]))}</span>'
+                f'<span class="badge badge-low">来源：{html.escape(str(src))}</span>'
+                f'<span class="badge badge-mid">第一主体：{html.escape(str(p["actors"][0] if p["actors"] else "多国/国际"))}</span>'
+                f'<span class="badge badge-high">信号类型：{html.escape("、".join(p["sig_types"]))}</span>'
+                f'<span class="badge badge-low">对象：{html.escape("、".join(p["targets"]))}</span>'
+                f'<span class="badge badge-mid">基调：{html.escape(str(p["tone"]))}</span>'
+                f'<span class="badge badge-low">重要性：{html.escape(str(p["importance"]))}</span>'
+            )
+            if len(p["actors"]) > 1: badges += f'<span class="badge badge-low">其他主体：{html.escape("、".join(p["actors"][1:4]))}</span>'
+            if regions: badges += f'<span class="badge badge-low">热点区域：{html.escape("、".join(regions))}</span>'
+            if orgs: badges += f'<span class="badge badge-low">阵营/组织：{html.escape("、".join(orgs[:3]))}</span>'
+            st.markdown(badges, unsafe_allow_html=True); st.caption(f"🕒 {pub or '未知'}")
+            st.markdown(f'<div class="sig-ai-box">🧠 <b>AI信号分析判断：</b>{html.escape(str(p["ai_judgment"]))}</div>', unsafe_allow_html=True)
+            if ents: st.markdown("".join([f'<span class="tag-entity">{e.get("text")}({e.get("label")})</span>' for e in ents[:10]]), unsafe_allow_html=True)
+            c1, c2, c3, c4 = st.columns(4)
+            with c1:
+                if url: st.link_button("🔗 原文", url, width="stretch")
+            ak = f"assess_{k}"
+            with c2:
+                if st.button("🧠 AI深度研判", key=f"btn_sig_a_{k}", width="stretch", type="primary") and consume_llm():
+                    with st.spinner("正在生成领域自适应全面研判..."):
+                        try:
+                            txt, _ = core.fetch_article_content_with_cache(url, raw)
+                        except Exception:
+                            txt = ""
+                        st.session_state[ak] = run_smart_assessment(it, txt or it.get("summary",""), force_mil=False)
+            with c3:
+                if st.button("🕵️‍♂️ 多源验证", key=f"btn_sig_c_{k}", width="stretch") and consume_llm():
+                    with st.spinner("正在多源验证..."):
+                        rel = core.fetch_google_rss(zh[:50], True, 5) or core.fetch_google_rss(zh[:50], False, 5)
+                        st.session_state[f"cross_{k}"] = core.analyze_multi_source(zh, tuple([raw] + [x.get("title","") for x in rel[:5]]))
+            with c4:
+                if not READONLY and st.button("📱 微信", key=f"btn_sig_p_{k}", width="stretch"):
+                    st.success("已推送" if core.send_to_wecom(f"【政治信号】{zh}\n> {p['ai_judgment'][:180]}\n[原文]({url})") == "success" else "推送失败")
+            if ak in st.session_state:
+                with st.container(border=True):
+                    st.markdown(st.session_state[ak]); render_conf(st.session_state[ak])
+                    if not READONLY and st.button("📌 存入判断台账", key=f"btn_sig_l_{k}", width="stretch"):
+                        st.success("✅ 已存入台账" if core.save_assessment_to_ledger(it, st.session_state[ak]) else "❌ 保存失败")
+            if f"cross_{k}" in st.session_state:
+                with st.container(border=True):
+                    st.markdown("### 📊 多源交叉验证"); st.markdown(st.session_state[f"cross_{k}"])
+
+# ================= 主界面 =================
+st.markdown('<div class="hero-title">🌍 全球政军情报指挥中心</div><div class="hero-sub">情报大屏 · 全球对外政治信号与AI研判 · 日本动态 · 重点追踪 · 全球股票投研 · 装备当前位置与调度 · 检索与AI · 管理审计</div>', unsafe_allow_html=True)
+
+MODULES = [
+    "📊 情报大屏",
+    "📈 全球情报分析",
+    "🇯🇵 日本全动态",
+    "🎯 重点追踪",
+    "💹 全球股票投研",
+    "🛳️ 装备与调动",
+    "🌐 实时检索",
+    "🛰️ AI 语义检索",
+    "🏷️ 实体档案",
+    "💬 AI 参谋",
+    "📒 判断台账",
+    "📮 订阅管理",
+    "📈 推送审计",
+]
+module = st.radio("模块", MODULES, horizontal=True, key="main_module", label_visibility="collapsed")
+
+if module == "📊 情报大屏":
+    st.subheader("📈 情报态势感知大屏")
+    filtered = core.apply_filters(all_data, filter_days, selected_sources, min_rank, sort_by)
+    if filtered:
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric("筛选情报数", len(filtered))
+        c2.metric("总库情报数", len(all_data))
+        c3.metric("涉及信源", len({str(x.get("source","")) for x in filtered if x.get("source")}))
+        c4.metric("对外政治信号", sum(1 for x in filtered if is_foreign_political_signal(x)))
+        c5.metric("装备调动情报", sum(1 for x in filtered if is_mil_item(x)))
+        dates = [core.item_time(it).date() for it in filtered if core.item_time(it)]
+        if dates:
+            tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
+            st.plotly_chart(px.area(tdf, x="date", y="数量", title="情报趋势变化"), width="stretch")
+    else:
+        st.info("暂无符合筛选条件的数据。")
+
+elif module == "📈 全球情报分析":
+    st.subheader("📈 全球情报分析（全球对外政治信号与AI研判）")
+    filtered = core.apply_filters(all_data, filter_days, selected_sources, min_rank, sort_by)
+    signal_items = [it for it in filtered if is_foreign_political_signal(it)]
+    if not signal_items:
+        st.info("当前筛选条件下暂无全球对外政治信号。")
+    else:
+        profiles = [extract_signal_profile(it) for it in signal_items]
+        actor_c, type_c, tone_c = {}, {}, {}
+        for p in profiles:
+            if p["actors"]: actor_c[p["actors"][0]] = actor_c.get(p["actors"][0], 0) + 1
+            for t in p["sig_types"][:2]: type_c[t] = type_c.get(t, 0) + 1
+            tone_c[p["tone"]] = tone_c.get(p["tone"], 0) + 1
+        hard_cnt = sum(v for k, v in tone_c.items() if "强硬" in k)
+        soft_cnt = sum(v for k, v in tone_c.items() if "缓和" in k)
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric("对外政治信号", len(signal_items)); c2.metric("涉及主体", len(actor_c))
+        c3.metric("高优先信号", sum(1 for p in profiles if p["importance"] == "高"))
+        c4.metric("强硬/对抗", hard_cnt); c5.metric("缓和/接触", soft_cnt)
+        st.info(f"📌 **结构化信号速览：** 第一主体：{'、'.join([f'{k}({v})' for k, v in sorted(actor_c.items(), key=lambda x: -x[1])[:6]])}；主要类型：{'、'.join([f'{k}({v})' for k, v in sorted(type_c.items(), key=lambda x: -x[1])[:5]])}；强硬/对抗 {hard_cnt} 条，缓和/接触 {soft_cnt} 条。")
+
+        with st.container(border=True):
+            st.markdown("### 🧭 全球对外政治信号 AI 综合内参")
+            scope = st.radio("分析视角", ["🌍 全球对外政治信号总览","🏛️ 大国战略与外交信号","🌏 区域热点与阵营动向"], horizontal=True, key="global_analysis_scope")
+            region_focus, power_focus = "全部区域热点", "全部主要大国"
+            if "区域" in scope:
+                region_focus = st.selectbox("热点区域细分", ["全部区域热点","俄乌与欧洲","中东与红海","印太与台海南海","美洲与非洲拉美"], key="signal_region_focus")
+            elif "大国" in scope:
+                power_focus = st.selectbox("大国范围细分", ["全部主要大国","美中俄欧核心大国","日英法德印及其他大国"], key="signal_power_focus")
+            scope_key = {"🌍 全球对外政治信号总览":"overview","🏛️ 大国战略与外交信号":"powers","🌏 区域热点与阵营动向":"regions"}[scope]
+            sub_focus_str = power_focus if scope_key == "powers" else (region_focus if scope_key == "regions" else "全量")
+            sub_key = core.stable_key(sub_focus_str)
+            report_key = f"global_signal_report_{scope_key}_{sub_key}"
+            scoped_signals = filter_signals_by_scope(signal_items, scope, region_focus, power_focus)
+            if not scoped_signals:
+                st.warning("当前视角/细分下暂无匹配信号。")
+            else:
+                st.caption(f"当前视角纳入 {len(scoped_signals)} 条信号（总库政治信号 {len(signal_items)} 条）")
+                c1, c2 = st.columns(2)
+                with c1:
+                    if st.button(f"🧠 生成/更新「{scope} - {sub_focus_str}」AI分析判断", type="primary", width="stretch", key=f"btn_gen_global_report_{scope_key}_{sub_key}") and consume_llm():
+                        with st.spinner("正在按当前视角整合信号并生成AI分析判断..."):
+                            if scope_key == "overview":
+                                scope_desc = "全球对外政治信号总览：全面整合全球各国对外政治、外交、战略与安全信号"
+                                ai_src = [enrich_signal_for_ai(it, "[视角:总览]") for it in scoped_signals[:60]]
+                            elif scope_key == "powers":
+                                scope_desc = f"大国战略与外交信号专题（{power_focus}）：仅分析主要大国作为第一主体的战略、外交、制裁、峰会、军援威慑等信号"
+                                ai_src = [enrich_signal_for_ai(it, f"[视角:大国:{power_focus}]") for it in scoped_signals[:60]]
+                            else:
+                                scope_desc = f"区域热点与阵营动向专题（{region_focus}）：聚焦热点冲突、区域安全、中小国家站队与阵营多边组织动向"
+                                ai_src = [enrich_signal_for_ai(it, f"[视角:区域:{region_focus}]") for it in scoped_signals[:60]]
+                            st.session_state[report_key] = core.generate_deep_daily_report(ai_src, scope_desc)
+                with c2:
+                    if not READONLY and st.session_state.get(report_key) and st.button("📥 保存历史库", width="stretch", key=f"btn_save_global_report_{scope_key}_{sub_key}"):
+                        core.save_deep_report_to_history(st.session_state[report_key], f"{scope}-{sub_focus_str}")
+                        st.success("已保存"); st.rerun()
+                rep = st.session_state.get(report_key)
+                if rep:
+                    st.download_button("📥 Markdown", core.make_brief_markdown(f"全球政治信号分析-{scope}", scoped_signals, rep), f"global_political_signals_{scope_key}.md", width="stretch", key=f"dl_md_global_report_{scope_key}_{sub_key}")
+                    st.download_button("📄 Word", core.make_docx_bytes(f"全球政治信号分析-{scope}", scoped_signals, rep), f"global_political_signals_{scope_key}.docx", width="stretch", key=f"dl_docx_global_report_{scope_key}_{sub_key}")
+                    render_formal(scoped_signals[:30], f"全球政治信号分析-{scope}", rep, key_prefix=f"global_report_formal_{scope_key}_{sub_key}")
+                    st.markdown(rep); render_conf(rep)
+                else:
+                    st.caption("当前视角尚未生成专属内参，点击上方按钮生成；各视角与细分独立缓存，不会串用。")
+                if scope_key == "regions":
+                    grouped = {}
+                    for it in scoped_signals:
+                        for rg in (classify_hot_regions(it) or ["跨区域/阵营"]):
+                            grouped.setdefault(rg, []).append(it)
+                    with st.container(border=True):
+                        st.markdown("### 📋 区域热点与阵营动向信号明细")
+                        default_open = region_focus if region_focus != "全部区域热点" else (sorted(grouped.keys(), key=lambda x: -len(grouped[x]))[0] if grouped else None)
+                        for rg, rg_items in sorted(grouped.items(), key=lambda x: -len(x[1])):
+                            with st.expander(f"📍 {rg}（{len(rg_items)} 条）", expanded=(rg == default_open)):
+                                render_signal_paged(rg_items, f"region_{core.stable_key(rg)}", export_title=f"区域热点信号-{rg}")
+                else:
+                    with st.container(border=True):
+                        st.markdown(f"### 📋 {scope} 明细")
+                        render_signal_paged(scoped_signals, f"scope_{scope_key}_{sub_key}", export_title=f"全球政治信号-{scope}")
+
+        with st.container(border=True):
+            st.markdown("### 📋 全部全球对外政治信号（总清单）")
+            render_signal_paged(signal_items, "global_signals", export_title="全球对外政治信号清单")
+
+elif module == "🇯🇵 日本全动态":
+    st.subheader("🇯🇵 日本全动态（六大板块）")
+    jp_db = [it for it in all_data if it.get("region_tag") == "日本" or it.get("topic_tag") == "日本动态"]
+    if st.button("🔄 一键抓取日本六大板块", type="primary", width="stretch", key="btn_fetch_jp_all"):
+        with st.spinner("抓取日本六大板块..."):
+            st.session_state["jp_all"] = core.fetch_japan_comprehensive()
+    if st.session_state.get("jp_all"):
+        with st.container(border=True):
+            st.markdown("**📚 最近抓取日本全动态汇总**")
+            render_paged(st.session_state["jp_all"], "jp_all_summary", export_title="日本全动态汇总")
+    for tab, sec in zip(st.tabs(list(core.JAPAN_SECTIONS.keys())), core.JAPAN_SECTIONS.keys()):
+        with tab:
+            sec_key = f"jp_{core.stable_key(sec)}"
+            if st.button(f"🔄 抓取 {sec}", key=f"btn_jp_{core.stable_key(sec)}", width="stretch"):
+                st.session_state[sec_key] = core.fetch_japan_section(sec)
+            if sec_key in st.session_state: render_paged(st.session_state[sec_key], sec_key, export_title=f"{sec} 简报")
+            elif jp_db: render_paged(jp_db, f"jp_db_{core.stable_key(sec)}", export_title="日本库内动态")
+
+elif module == "🎯 重点追踪":
+    st.subheader("🎯 重点人物与议题追踪")
+    st.caption("军事装备调动已独立到「🛳️ 装备与调动」；全球股票投研已独立到「💹 全球股票投研」。")
+    targets = [
+        ("🇺🇸 美国总统/白宫", '"US President" OR "Donald Trump" OR "White House"', False),
+        ("🇷🇺 普京/俄罗斯", '"Vladimir Putin" OR Kremlin', False),
+        ("🇺🇸 黄仁勋/Nvidia", '"Jensen Huang" OR "Nvidia CEO"', False),
+        ("🚀 马斯克/SpaceX", '"Elon Musk" OR Tesla OR SpaceX', False),
+        ("🇪🇺 欧盟动态", '(EU OR "European Union") AND (policy OR summit OR regulation)', False),
+        ("💻 AI算力/半导体", '"AI computing" OR "AI chips" OR semiconductor OR "artificial intelligence"', False),
+        ("🇨🇳 国内政策与宏观", '中国 政策 OR 国务院 OR 经济 OR 宏观', True),
+        ("🇨🇳 国防与军事", '中国 国防部 OR 解放军 OR 军事演练 OR 台海', True),
+        ("🇨🇳 科技与产业", '中国 科技 OR 芯片 OR 半导体 OR 人工智能 OR 算力 OR 产业', True),
+    ]
+    for title, q, is_cn in targets:
+        tk = f"tr_{core.stable_key(title)}"
+        with st.container(border=True):
+            c1, c2 = st.columns([3, 1])
+            with c1: st.subheader(title)
+            with c2:
+                if st.button("🔄 抓取", key=f"btn_{tk}", width="stretch"):
+                    st.session_state[tk] = core.fetch_google_rss(q, is_cn, 8)
+            if tk in st.session_state:
+                render_paged(st.session_state[tk], tk, export_title=
