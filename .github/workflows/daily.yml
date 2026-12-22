@@ -4,8 +4,6 @@ on:
   schedule:
     # 每天 UTC 00:00 = 北京时间 08:00
     - cron: "0 0 * * *"
-    # 可选：每天 UTC 12:00 = 北京时间 20:00，需要晚间再推一次就取消注释
-    # - cron: "0 12 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -19,10 +17,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
@@ -47,6 +45,7 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           SITE_URL: ${{ secrets.SITE_URL }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          PYTHONPATH: ${{ github.workspace }}
         run: python daily_digest.py
 
       - name: Notify WeCom on failure
