@@ -1,9 +1,13 @@
 import os
-import re
 import inspect
 import requests
 from datetime import datetime
 from jobs import intel_core as core
+
+try:
+    from jobs import event_dedup
+except Exception:
+    event_dedup = None
 
 
 SUBSCRIPTION_TEMPLATES = {
@@ -75,28 +79,18 @@ def create_template_subscription(template_key, enabled=True, push_enabled=True):
     if not tpl:
         return False
     try:
-        sig = inspect.signature(core.save_subscription)
-        if "auto_assess" in sig.parameters:
+        params = inspect.signature(core.save_subscription).parameters
+        if "auto_assess" in params:
             return core.save_subscription(
-                tpl["name"],
-                tpl["keywords"],
-                tpl["topic_tags"],
-                tpl["region_tags"],
-                tpl["min_level_rank"],
-                push_enabled,
-                enabled,
+                tpl["name"], tpl["keywords"], tpl["topic_tags"], tpl["region_tags"],
+                tpl["min_level_rank"], push_enabled, enabled,
                 auto_assess=tpl.get("auto_assess", True),
             )
     except Exception:
         pass
     return core.save_subscription(
-        tpl["name"],
-        tpl["keywords"],
-        tpl["topic_tags"],
-        tpl["region_tags"],
-        tpl["min_level_rank"],
-        push_enabled,
-        enabled,
+        tpl["name"], tpl["keywords"], tpl["topic_tags"], tpl["region_tags"],
+        tpl["min_level_rank"], push_enabled, enabled,
     )
 
 
@@ -117,10 +111,9 @@ def _truncate_bytes(text, limit=3800):
 def send_wecom_safe(content, max_retries=2):
     url = os.environ.get("WECOM_WEBHOOK", "").strip()
     if not url:
-        return "WECOM_WEBHOOK 未配置（请检查 GitHub Actions Secrets / Streamlit Secrets / .env）"
-
+        return "WECOM_WEBHOOK 未配置"
     text = _truncate_bytes(content, 3800)
-    last_err = ""
+    last = ""
     for _ in range(max_retries + 1):
         try:
             r = requests.post(
@@ -128,17 +121,16 @@ def send_wecom_safe(content, max_retries=2):
                 json={"msgtype": "markdown", "markdown": {"content": text}},
                 timeout=15,
             )
-            data = {}
             try:
                 data = r.json()
             except Exception:
                 data = {}
             if r.status_code == 200 and data.get("errcode") == 0:
                 return "success"
-            last_err = f"HTTP {r.status_code} errcode={data.get('errcode')} errmsg={data.get('errmsg')}"
+            last = f"HTTP {r.status_code} errcode={data.get('errcode')} errmsg={data.get('errmsg')}"
         except Exception as e:
-            last_err = f"请求异常: {e}"
-    return last_err
+            last = f"请求异常: {e}"
+    return last
 
 
 def _ai_call(prompt, system="你是严谨的情报参谋。", temperature=0.3, timeout=20, max_len=None):
@@ -146,10 +138,8 @@ def _ai_call(prompt, system="你是严谨的情报参谋。", temperature=0.3, t
     if not key:
         return ""
     try:
-        client = core.get_ai_client()
-        model = core.get_model_name()
-        resp = client.chat.completions.create(
-            model=model,
+        resp = core.get_ai_client().chat.completions.create(
+            model=core.get_model_name(),
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": prompt},
@@ -157,44 +147,34 @@ def _ai_call(prompt, system="你是严谨的情报参谋。", temperature=0.3, t
             temperature=temperature,
             timeout=timeout,
         )
-        content = ""
+        c = ""
         if resp and getattr(resp, "choices", None):
-            msg = resp.choices[0].message
-            content = msg.content if msg and isinstance(msg.content, str) else ""
-        content = content.strip()
-        if max_len and len(content) > max_len:
-            content = content[:max_len]
-        return content
+            c = getattr(resp.choices[0].message, "content", "") or ""
+        c = c.strip()
+        if max_len and len(c) > max_len:
+            c = c[:max_len]
+        return c
     except Exception as e:
         print(f"⚠️ AI 调用失败: {e}", flush=True)
         return ""
 
 
 def generate_alert_summary(item):
-    title_zh = item.get("title_zh") or item.get("title", "")
-    raw = item.get("title", "")
-    summary = item.get("summary", "")
     try:
         ents = core.parse_entities(item.get("entities"))
     except Exception:
         ents = []
-    ent_text = ", ".join([str(e.get("text", "")) for e in ents[:5] if e.get("text")])
-    prompt = f"""你是开源情报参谋。基于以下新闻生成100字以内自动研判摘要，明确影响与趋势判断，并标注置信度（高/中/低），不要客套话。
+    ent_text = ", ".join(str(e.get("text", "")) for e in ents[:5] if e.get("text"))
+    prompt = f"""你是开源情报参谋。基于以下新闻生成100字以内自动研判摘要，明确影响与趋势判断，标注置信度（高/中/低），不要客套话。
 
-【中文标题】{title_zh}
-【原文标题】{raw}
-【已有摘要】{summary or "无"}
-【实体】{ent_text or "无"}
+【中文标题】{item.get('title_zh') or item.get('title', '')}
+【原文标题】{item.get('title', '')}
+【已有摘要】{item.get('summary', '') or '无'}
+【实体】{ent_text or '无'}
 
 直接输出：
 自动研判：……（置信度：高/中/低）"""
-    return _ai_call(
-        prompt,
-        system="你是严谨的情报参谋，只输出简短研判。",
-        temperature=0.3,
-        timeout=20,
-        max_len=200,
-    )
+    return _ai_call(prompt, "你是严谨的情报参谋，只输出简短研判。", 0.3, 20, 200)
 
 
 def _norm_tags(val):
@@ -211,68 +191,59 @@ def _norm_tags(val):
     return [p.strip().lower() for p in s.split() if p.strip()]
 
 
-def _safe_source_level(it):
+def _safe_lv(it):
     try:
-        info = core.get_source_level(str(it.get("title") or ""), str(it.get("source") or ""))
-        return int(info.get("level", 1))
+        return int(core.get_source_level(str(it.get("title") or ""), str(it.get("source") or "")).get("level", 1))
     except Exception:
         return 1
 
 
 def _local_match(it, sub):
-    """本地兜底订阅匹配，避免 core.item_matches_subscription 太严或异常导致 0 命中。"""
-    if not isinstance(sub, dict):
+    if not isinstance(sub, dict) or sub.get("enabled") is False:
         return False
-    if sub.get("enabled") is False:
-        return False
-
     try:
         min_lv = int(sub.get("min_level_rank") or 0)
     except Exception:
         min_lv = 0
-    if min_lv and _safe_source_level(it) < min_lv:
+    if min_lv and _safe_lv(it) < min_lv:
         return False
 
-    ent_texts = []
     try:
-        for e in core.parse_entities(it.get("entities")):
-            if isinstance(e, dict) and e.get("text"):
-                ent_texts.append(str(e.get("text")))
-    except Exception:
-        pass
-
-    haystack = " ".join(
-        [
-            str(it.get("title") or ""),
-            str(it.get("title_zh") or ""),
-            str(it.get("summary") or ""),
-            str(it.get("topic_tag") or ""),
-            str(it.get("region_tag") or ""),
-            " ".join(ent_texts),
+        ents = [
+            str(e.get("text"))
+            for e in core.parse_entities(it.get("entities"))
+            if isinstance(e, dict) and e.get("text")
         ]
-    ).lower()
+    except Exception:
+        ents = []
+
+    hay = " ".join([
+        str(it.get("title") or ""),
+        str(it.get("title_zh") or ""),
+        str(it.get("summary") or ""),
+        str(it.get("topic_tag") or ""),
+        str(it.get("region_tag") or ""),
+        " ".join(ents),
+    ]).lower()
 
     kws = _norm_tags(sub.get("keywords"))
-    if kws and any(k in haystack for k in kws):
+    if kws and any(k in hay for k in kws):
         return True
-
     topics = _norm_tags(sub.get("topic_tags"))
     if topics:
-        topic_val = str(it.get("topic_tag") or "").lower()
-        if any((t in topic_val) or (topic_val and topic_val in t) for t in topics):
+        tv = str(it.get("topic_tag") or "").lower()
+        if any((t in tv) or (tv and tv in t) for t in topics):
             return True
-
     regions = _norm_tags(sub.get("region_tags"))
     if regions:
-        region_val = str(it.get("region_tag") or "").lower()
-        if any((r in region_val) or (region_val and region_val in r) for r in regions):
+        rv = str(it.get("region_tag") or "").lower()
+        if any((r in rv) or (rv and rv in r) for r in regions):
             return True
-
     return False
 
 
-def _match_subscriptions(it, subs):
-    matched = []
+def _match_subs(it, subs):
+    res = []
     for s in subs:
         ok = False
         try:
@@ -282,8 +253,8 @@ def _match_subscriptions(it, subs):
         if not ok:
             ok = _local_match(it, s)
         if ok:
-            matched.append(s)
-    return matched
+            res.append(s)
+    return res
 
 
 def push_burst_and_subscription_alerts_v2(items):
@@ -293,16 +264,20 @@ def push_burst_and_subscription_alerts_v2(items):
         print(f"⚠️ 获取订阅失败: {e}", flush=True)
         subs = []
 
-    enabled_subs = [s for s in subs if s.get("enabled", True) is not False]
-    print(
-        f"🔎 订阅诊断：订阅总数 {len(subs)}，启用 {len(enabled_subs)}，待处理情报 {len(items or [])}",
-        flush=True,
-    )
+    enabled = [s for s in subs if s.get("enabled", True) is not False]
+    print(f"🔎 订阅诊断：总数 {len(subs)}，启用 {len(enabled)}，待处理 {len(items or [])}", flush=True)
 
-    burst_sent = 0
-    sub_sent = 0
+    if event_dedup and items and len(items) > 1:
+        try:
+            items = event_dedup.dedup_for_push(items, 0.58, 48)
+            print(f"🧩 推送前去重后: {len(items)} 条", flush=True)
+        except Exception as e:
+            print(f"⚠️ 去重失败: {e}", flush=True)
+
+    burst = 0
+    sub = 0
     skipped = 0
-    summary_budget = 5
+    budget = 5
 
     for it in items or []:
         try:
@@ -321,19 +296,21 @@ def push_burst_and_subscription_alerts_v2(items):
             region = it.get("region_tag", "")
             source = it.get("source", "未知")
             summary = str(it.get("summary", ""))[:140]
+            size = int(it.get("_cluster_size") or 1)
+            tag = f"（合并 {size} 源）" if size > 1 else ""
 
             try:
                 level = core.classify_push_level(it)
             except Exception:
                 level = "normal"
 
-            matched_subs = _match_subscriptions(it, enabled_subs)
+            matched = _match_subs(it, enabled)
 
             if level == "burst":
                 extra = f"\n> **摘要：** {summary}" if summary else ""
                 msg = (
                     f"### ⚡ 突发情报警报\n"
-                    f"> **中文：** {title_zh}\n"
+                    f"> **中文：** {title_zh}{tag}\n"
                     f"> **原文：** {raw_title[:140]}{extra}\n"
                     f"> **主题/区域：** {topic}/{region}\n"
                     f"> **来源：** {source}\n\n"
@@ -341,60 +318,55 @@ def push_burst_and_subscription_alerts_v2(items):
                     f"[打开指挥中心]({getattr(core, 'SITE_URL', '')})"
                 )
                 res = send_wecom_safe(msg)
-                print(f"📱 突发推送: {str(title_zh)[:40]} -> {res}", flush=True)
+                print(f"📱 突发: {str(title_zh)[:40]} -> {res}", flush=True)
                 if res == "success":
                     try:
                         core.log_push(key, title_zh, "burst")
                     except Exception:
                         pass
-                    burst_sent += 1
+                    burst += 1
                 continue
 
-            if matched_subs:
-                sub_names = "、".join([str(s.get("name", "未命名订阅")) for s in matched_subs[:3]])
-                auto_assess = any(bool(s.get("auto_assess", True)) for s in matched_subs)
+            if matched:
+                names = "、".join(str(s.get("name", "未命名")) for s in matched[:3])
                 auto_note = ""
-                if auto_assess and summary_budget > 0:
+                if any(bool(s.get("auto_assess", True)) for s in matched) and budget > 0:
                     auto = generate_alert_summary(it)
                     if auto:
                         auto_note = f"\n> {auto}"
-                        summary_budget -= 1
-
+                        budget -= 1
                 extra = f"\n> **摘要：** {summary}" if summary else ""
                 msg = (
-                    f"### 📨 订阅命中：{sub_names}\n"
-                    f"> **中文：** {title_zh}\n"
+                    f"### 📨 订阅命中：{names}\n"
+                    f"> **中文：** {title_zh}{tag}\n"
                     f"> **原文：** {raw_title[:140]}{extra}{auto_note}\n"
                     f"> **主题/区域：** {topic}/{region}\n\n"
                     f"[点击查看原文]({url})\n"
                     f"[打开指挥中心]({getattr(core, 'SITE_URL', '')})"
                 )
                 res = send_wecom_safe(msg)
-                print(f"📨 订阅推送 [{sub_names}]: {str(title_zh)[:40]} -> {res}", flush=True)
+                print(f"📨 订阅[{names}]: {str(title_zh)[:40]} -> {res}", flush=True)
                 if res == "success":
                     try:
-                        core.log_push(key, title_zh, f"sub:{sub_names}")
+                        core.log_push(key, title_zh, f"sub:{names}")
                     except Exception:
                         pass
-                    sub_sent += 1
+                    sub += 1
         except Exception as e:
-            print(f"⚠️ 单条推送异常，跳过: {e}", flush=True)
-            continue
+            print(f"⚠️ 单条推送异常跳过: {e}", flush=True)
 
-    print(f"⏭️ 已推送跳过 {skipped} 条；突发 {burst_sent} 条；订阅 {sub_sent} 条", flush=True)
-    return burst_sent, sub_sent
+    print(f"⏭️ 已推跳过 {skipped}；突发 {burst}；订阅 {sub}", flush=True)
+    return burst, sub
 
 
 def generate_verification_hint(row):
     title = str(row.get("title", "")).strip()
     if not title:
-        return "缺少标题，无法生成验证建议。"
-
+        return "缺少标题。"
     try:
         results, _ = core.hybrid_search(title[:60])
     except Exception:
         results = []
-
     picked = []
     seen = set()
     for it in results or []:
@@ -406,13 +378,11 @@ def generate_verification_hint(row):
         if len(picked) >= 5:
             break
 
-    lines = []
-    for i, it in enumerate(picked, 1):
-        lines.append(
-            f"[{i}] {it.get('title_zh') or it.get('title', '')} | {it.get('source', '')} | "
-            f"{str(it.get('published_at') or it.get('seendate') or '')[:16]} | {it.get('summary', '')}"
-        )
-
+    lines = [
+        f"[{i}] {it.get('title_zh') or it.get('title', '')} | {it.get('source', '')} | "
+        f"{str(it.get('published_at') or it.get('seendate') or '')[:16]} | {it.get('summary', '')}"
+        for i, it in enumerate(picked, 1)
+    ]
     prompt = f"""你是情报研判质量审核员。根据最新相关新闻判断原始研判是否已被证实、证伪或仍待观察，并给出建议状态。
 
 【原始研判】
@@ -468,6 +438,7 @@ def check_and_notify_due_ledger():
             hint = generate_verification_hint(row)
             if row.get("id") and hint and not hint.startswith("⚠️"):
                 update_verification_hint(row["id"], hint)
+
         lines.append(f"{idx}. **{title}**")
         lines.append(
             f"   - 置信度：{row.get('confidence') or '未知'} | 窗口：{row.get('time_window') or '未知'}"
