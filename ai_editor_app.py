@@ -6,12 +6,13 @@ import streamlit as st
 st.set_page_config(page_title="全球政军情报指挥中心", page_icon="🌍", layout="wide", initial_sidebar_state="expanded")
 
 try:
-    for k in ["SUPABASE_URL","SUPABASE_KEY","WECOM_WEBHOOK","DEEPSEEK_API_KEY","SITE_URL"]:
+    for k in ["SUPABASE_URL", "SUPABASE_KEY", "WECOM_WEBHOOK", "DEEPSEEK_API_KEY", "SITE_URL"]:
         if k in st.secrets:
             os.environ[k] = str(st.secrets[k]).strip()
 except Exception:
     pass
 
+# ================= 登录 =================
 if "logged_in" not in st.session_state: st.session_state.logged_in = False
 if "login_fails" not in st.session_state: st.session_state.login_fails = 0
 if "lock_until" not in st.session_state: st.session_state.lock_until = 0
@@ -47,6 +48,7 @@ if not st.session_state.logged_in:
                     st.error("❌ 密码错误。")
     st.stop()
 
+# ================= 重型模块 =================
 import requests
 import plotly.express as px
 import plotly.graph_objects as go
@@ -78,7 +80,7 @@ READONLY = bool(st.session_state.get("readonly_mode", False))
 
 st.markdown("""<style>
 .hero-title{font-size:1.8rem;font-weight:800;color:#1E3A8A;margin-bottom:2px}
-.hero-sub{color:#64748b;margin:0 0 8px;font-size:.9rem}
+.hero-sub{color:#64748b;margin:0 0 10px;font-size:.9rem}
 .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:.74rem;font-weight:600;margin-right:5px;margin-top:4px;border:1px solid transparent}
 .badge-high{background:#fee2e2;color:#991b1b;border-color:#fca5a5}
 .badge-mid{background:#fef3c7;color:#92400e;border-color:#fcd34d}
@@ -114,6 +116,11 @@ def safe_time(it):
     except Exception:
         return None
 
+def item_uid(it):
+    raw = str(it.get("title", "")).strip()
+    url = str(it.get("url", "")).strip()
+    return safe_key(f"{raw}|{url}")
+
 def direct_wecom_send(content):
     url = os.environ.get("WECOM_WEBHOOK", "").strip()
     if not url:
@@ -130,6 +137,7 @@ def direct_wecom_send(content):
     except Exception as e:
         return f"请求异常: {e}"
 
+# ================= 装备识别 =================
 MIL_KW_RE = re.compile(
     r"航母|舰艇|军舰|驱逐舰|护卫舰|巡洋舰|潜艇|核潜艇|战机|战斗机|轰炸机|军机|导弹|弹道导弹|巡航导弹|高超音速|"
     r"防空系统|反导|军演|军事部署|军事调动|兵力调动|航母战斗群|打击群|军港|军用机场|战备警巡|联合演训|实弹射击|"
@@ -155,7 +163,7 @@ def detect_equip(it):
 def is_mil(it):
     if not isinstance(it, dict):
         return False
-    ck = "mil|" + safe_key(f"{it.get('title','')}|{it.get('title_zh','')}|{it.get('topic_tag','')}|{it.get('mil_equip_type','')}")
+    ck = "mil|" + item_uid(it)
     if ck in _MEM_CACHE:
         return _MEM_CACHE[ck]
     title = f"{it.get('title','')} {it.get('title_zh','')}"
@@ -199,7 +207,7 @@ MODEL_ITEMS = [
     (r"E-3|预警机", "E-3预警机"), (r"歼-?20|J-?20", "歼-20隐身战机"), (r"歼-?16|J-?16", "歼-16战机"),
     (r"歼-?35|J-?35", "歼-35舰载隐身战机"), (r"轰-?6K|轰-?6N|H-?6", "轰-6K/N轰炸机"), (r"运-?20|Y-?20", "运-20运输机"),
     (r"苏-?57|Su-?57", "苏-57战机"), (r"苏-?35|Su-?35", "苏-35战机"), (r"苏-?34|Su-?34", "苏-34战斗轰炸机"),
-    (r"图-?95|Tu-?95", "图-95战略轰炸机"), (r"图-?160|Tu-?160", "图-160战略轰炸机"), (r"战斧|Tomahawk", "战斧巡航导弹"),
+    (r"图-?95|Tu-?95", "图-95战略轰炸机"), (r"图-?160|Tu-160", "图-160战略轰炸机"), (r"战斧|Tomahawk", "战斧巡航导弹"),
     (r"标准-?6|SM-?6", "标准-6防空/反舰导弹"), (r"爱国者|PAC-?3", "爱国者PAC-3防空系统"), (r"萨德|THAAD", "萨德反导系统"),
     (r"堤丰|Typhon", "堤丰中程导弹系统"), (r"海马斯|HIMARS", "海马斯火箭炮/导弹系统"), (r"ATACMS", "ATACMS陆军战术导弹"),
     (r"东风-?21D?|DF-?21", "东风-21D反舰弹道导弹"), (r"东风-?26|DF-?26", "东风-26中远程弹道导弹"),
@@ -256,7 +264,7 @@ def extract_model(it, equip_type):
     return (t[:20] + "…" if len(t) > 20 else t) or f"{equip_type}（型号待研判）"
 
 def extract_mil(it):
-    ck = "mild|" + safe_key(f"{it.get('title','')}|{it.get('title_zh','')}|{it.get('summary','')}|{it.get('mil_location','')}")
+    ck = "mild|" + item_uid(it)
     if ck in _MEM_CACHE:
         return _MEM_CACHE[ck]
     title_zh = str(it.get("title_zh") or it.get("title") or "").strip()
@@ -277,8 +285,10 @@ def extract_mil(it):
     _MEM_CACHE[ck] = d
     return d
 
+# ================= 政治信号 =================
 FOREIGN_RE = re.compile(r"外交|外长|外交部|声明|峰会|会晤|制裁|反制|关税|出口管制|北约|欧盟|联合国|白宫|克里姆林宫|总统|总理|首相|防长|国防部|台海|南海|俄乌|乌克兰|中东|巴以|以色列|伊朗|朝鲜|印太|亚太|美国|俄罗斯|英国|法国|德国|日本|印度|核|警告|谴责|谈判|停火|军援|大选|议会|法案|election|sanctions|tariff|NATO|EU|UN|White House|Kremlin|Pentagon|Taiwan|Ukraine|Middle East|Iran|North Korea", re.I)
 NOISE_RE = re.compile(r"体育|娱乐|明星|彩票|天气|A股|基金净值|财报|营收|净利润|楼市|房价|综艺|电影票房", re.I)
+
 ACTOR_ITEMS = [
     (r"美国|美方|白宫|五角大楼|特朗普|拜登|US |United States|White House|Trump|Biden|Pentagon", "美国"),
     (r"俄罗斯|俄方|莫斯科|普京|克里姆林宫|Russia|Kremlin|Putin", "俄罗斯"),
@@ -330,7 +340,7 @@ def ordered_actors(it):
 def is_foreign_signal(it):
     if not isinstance(it, dict) or is_mil(it):
         return False
-    ck = "sig|" + safe_key(f"{it.get('title','')}|{it.get('title_zh','')}|{it.get('region_tag','')}")
+    ck = "sig|" + item_uid(it)
     if ck in _MEM_CACHE:
         return _MEM_CACHE[ck]
     title = f"{it.get('title','')} {it.get('title_zh','')}"
@@ -349,7 +359,7 @@ def is_foreign_signal(it):
     return res
 
 def signal_profile(it):
-    ck = "prof|" + safe_key(f"{it.get('title','')}|{it.get('summary','')}|{it.get('source','')}")
+    ck = "prof|" + item_uid(it)
     if ck in _MEM_CACHE:
         return _MEM_CACHE[ck]
     title = str(it.get("title") or "")
@@ -415,6 +425,7 @@ def filter_signals(items, scope, region_focus="全部区域热点", power_focus=
         res.append(it)
     return sorted(res, key=score, reverse=True)
 
+# ================= AI 研判 =================
 def call_deepseek(prompt, max_tokens=1800):
     key = os.environ.get("DEEPSEEK_API_KEY")
     if not key:
@@ -470,6 +481,7 @@ def run_smart_assessment(it, extra="", force_mil=False):
         pass
     return f"### 🧠 智能研判（{domain} · 本地兜底）\n\n1. **核心事实**：{zh}\n2. **特征**：{ctx}\n3. **摘要与影响**：{summary or '需结合后续官方通报核实。'}\n4. **情景推演**：A基准延续；B升级/监管加码；C缓和/澄清替代。\n5. **结论与元数据**：置信度：中；紧迫度：中；时间窗口：1-4周。"
 
+# ================= 股票 =================
 STOCK_SYMBOLS = {
     "标普500 (^GSPC)": {"sym": "^GSPC", "base": 5200},
     "纳斯达克 (^IXIC)": {"sym": "^IXIC", "base": 16500},
@@ -595,6 +607,7 @@ def run_global_stock_analysis(stock_items, technical_summary=""):
         return out
     return f"### 📈 全球股票专业投研报告（本地结构化兜底）\n\n## 1. 执行摘要与市场温度\n{technical_summary}\n\n## 2. 宏观与估值\n关注美联储路径、美债收益率、美元、通胀与盈利预期。\n\n## 3. 行业配置矩阵\n- AI算力/半导体：超配\n- 国防安全：标配偏超配\n- 能源资源：标配\n- 高股息防御：标配\n- 关税敏感出口链：低配\n\n## 4. 组合与风险预算\n稳健型35%-50%；均衡型55%-70%；进取型75%-85%。单一高波动板块不超25%。\n\n## 5. 风险提示与免责声明\n本文仅供研究参考，不构成买卖建议或收益承诺；市场有风险，投资需谨慎。"
 
+# ================= 数据加载 =================
 @st.cache_data(ttl=300, show_spinner=False)
 def load_dashboard_data():
     news = core.fetch_all_news(200)
@@ -638,16 +651,14 @@ with st.sidebar:
     st.checkbox("🔗 只读分享模式", key="readonly_mode")
     READONLY = bool(st.session_state.get("readonly_mode", False))
     if not READONLY and st.button("🔔 测试企业微信", width="stretch", key="btn_test_wecom"):
-        res = direct_wecom_send("### 🔔 微信通道测试\n> 如果你看到这条消息，说明 WECOM_WEBHOOK 正常。\n> 时间：" + datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-        if res == "success":
-            st.success("已发送，请查看企业微信群")
-        else:
-            st.error(f"发送失败：{res}")
+        res = direct_wecom_send("### 🔔 微信通道测试\n> 微信通道正常\n> 时间：" + datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        st.success("已发送") if res == "success" else st.error(f"发送失败：{res}")
     if st.button("🚪 退出登录", width="stretch", key="btn_logout"):
         st.session_state.logged_in = False
         st.session_state.login_time = 0
         st.rerun()
 
+# ================= 通用渲染 =================
 def render_conf(text):
     try:
         meta = core.parse_assessment_meta(str(text or ""))
@@ -680,7 +691,7 @@ def render_formal(items, title, report="", key_prefix=None):
     if f"html_{tk}" in st.session_state:
         components.html(st.session_state[f"html_{tk}"], height=650, scrolling=True)
 
-def render_card(it, prefix, show_sim=False, force_mil=False):
+def render_card(it, prefix="item", show_sim=False, force_mil=False):
     raw = str(it.get("title", "无标题")).replace("\n", " ").strip()
     url = str(it.get("url", ""))
     zh = it.get("title_zh") or raw
@@ -696,8 +707,9 @@ def render_card(it, prefix, show_sim=False, force_mil=False):
         src_info = core.get_source_level(raw, src)
     except Exception:
         ents, src_info = [], {"css": "badge-low", "label": "未知", "media": "未知"}
-    k = safe_key(f"{raw}|{url}")
-    ak = f"assess_{k}"
+    uid = item_uid(it)
+    k = uid
+    ak = f"assess_{uid}"
     mil_flag = force_mil or is_mil(it)
     with st.container(border=True):
         size = int(it.get("_cluster_size") or 1)
@@ -746,10 +758,7 @@ def render_card(it, prefix, show_sim=False, force_mil=False):
         with c4:
             if not READONLY and st.button("📱 微信", key=f"btn_p_{k}", width="stretch"):
                 res = direct_wecom_send(f"【情报】{zh}\n> {str(it.get('summary',''))[:150]}\n[原文]({url})")
-                if res == "success":
-                    st.success("已推送")
-                else:
-                    st.error(f"推送失败：{res}")
+                st.success("已推送") if res == "success" else st.error(f"推送失败：{res}")
         if ak in st.session_state:
             with st.container(border=True):
                 st.markdown("### 🧠 智能研判")
@@ -778,6 +787,15 @@ def render_paged(items, prefix, show_sim=False, page_key=None, export_title="专
         filtered = core.apply_filters(src_items, filter_days, selected_sources, min_rank, sort_by)
     except Exception:
         filtered = src_items
+    # 关键修复：渲染前去重，避免同一篇文章出现重复按钮 key
+    deduped, seen = [], set()
+    for x in filtered:
+        u = item_uid(x)
+        if u in seen:
+            continue
+        seen.add(u)
+        deduped.append(x)
+    filtered = deduped
     if not filtered:
         st.info("当前筛选条件下暂无结果。")
         return
@@ -807,60 +825,220 @@ def render_paged(items, prefix, show_sim=False, page_key=None, export_title="专
     for i, it in enumerate(filtered[start:start + page_size]):
         render_card(it, f"{prefix}_{start + i}", show_sim=show_sim, force_mil=force_mil)
 
+# ================= 主界面：恢复简洁一级大类 + 二级标签 =================
 st.markdown(
     '<div class="hero-title">🌍 全球政军情报指挥中心</div>'
-    '<div class="hero-sub">双行模块导航 · 全球情报分析 · 装备地图与下一步预测 · 全球股票投研 · 日本动态 · 检索与AI · 管理审计</div>',
+    '<div class="hero-sub">态势总览 · 情报研判（全球情报分析/日本/重点）· 装备调动 · 全球股票投研 · 检索与AI · 管理审计</div>',
     unsafe_allow_html=True,
 )
 
-nav_row1 = st.tabs(["📊 情报大屏", "🚀 装备与调动", "🇯🇵 日本全动态", "🔥 重点追踪", "🌐 实时检索", "🛰️ AI 语义检索"])
-nav_row2 = st.tabs(["💬 AI 参谋", "📋 判断台账", "🏷️ 实体档案", "📌 订阅管理", "📈 推送审计", "💹 全球股票投研"])
+CATEGORIES = [
+    "📊 态势总览",
+    "📄 情报研判",
+    "🛳️ 装备调动",
+    "💹 全球股票投研",
+    "🔍 检索与AI",
+    "⚙️ 管理审计",
+]
+category = st.radio("一级分类", CATEGORIES, horizontal=True, key="main_category", label_visibility="collapsed")
 
-with nav_row1[0]:
-    with st.container(border=True):
-        st.subheader("📈 全球情报分析大屏")
+if category == "📊 态势总览":
+    tab_dash, = st.tabs(["📊 情报大屏"])
+    with tab_dash:
+        with st.container(border=True):
+            st.subheader("📈 全球情报分析大屏")
+            try:
+                filtered = core.apply_filters(all_data, filter_days, selected_sources, min_rank, sort_by)
+            except Exception:
+                filtered = all_data
+            if filtered:
+                c1, c2, c3, c4, c5 = st.columns(5)
+                c1.metric("筛选情报数", len(filtered))
+                c2.metric("总库情报数", len(all_data))
+                c3.metric("涉及信源", len({str(x.get("source", "")) for x in filtered if x.get("source")}))
+                c4.metric("对外政治信号", sum(1 for x in filtered if is_foreign_signal(x)))
+                c5.metric("装备调动情报", sum(1 for x in filtered if is_mil(x)))
+                dates = [safe_time(it).date() for it in filtered if safe_time(it)]
+                if dates:
+                    tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
+                    st.plotly_chart(px.area(tdf, x="date", y="数量", title="情报趋势变化"), width="stretch")
+            else:
+                st.info("暂无符合筛选条件的数据。")
+        with st.container(border=True):
+            st.subheader("🗺️ 全球航母/舰艇/导弹/战机位置与下一步预测地图")
+            mil_items = [it for it in all_data if is_mil(it)][:30]
+            if not mil_items:
+                st.info("暂无装备调动情报。")
+            else:
+                details = [extract_mil(it) for it in mil_items]
+                e1, e2, e3, e4 = st.columns(4)
+                e1.metric("装备调动情报", len(mil_items))
+                e2.metric("航母/舰艇", sum(1 for d in details if d["equip_type"] in ["航母", "驱逐舰", "舰艇"]))
+                e3.metric("导弹/战机", sum(1 for d in details if d["equip_type"] in ["导弹", "战机"]))
+                e4.metric("下一步预测", sum(1 for d in details if d["next_move"] and "待智能研判" not in d["next_move"]))
+                map_rows = [d for d in details if d.get("lat") is not None and d.get("lon") is not None]
+                if map_rows:
+                    df_map = pd.DataFrame(map_rows)
+                    fig = px.scatter_geo(df_map, lat="lat", lon="lon", text="model", hover_name="title", hover_data={"equip_type": True, "location": True, "next_move": True, "target": True, "lat": False, "lon": False}, color="equip_type", projection="natural earth")
+                    fig.update_traces(marker=dict(size=13, line=dict(width=1.2, color="#ffffff")), textposition="top center")
+                    fig.update_layout(height=500, margin=dict(l=0, r=0, t=30, b=0), title="全球具体装备型号与当前位置分布")
+                    st.plotly_chart(fig, width="stretch", key=f"dash_mil_map_{safe_key(str([d['model'] for d in map_rows[:5]]))}")
+                st.markdown("#### 🎯 下一步动向预测与针对目标研判")
+                for d in details[:10]:
+                    st.markdown(f"- **{d['equip_type']} | {d['model']}**（{d['location']}）：下一步 **{d['next_move']}**；目标：{d['target']}")
+
+elif category == "📄 情报研判":
+    sub = st.radio("二级功能", ["📈 全球情报分析", "🇯🇵 日本全动态", "🎯 重点追踪"], horizontal=True, key="intel_sub", label_visibility="collapsed")
+
+    if sub == "📈 全球情报分析":
+        st.subheader("📈 全球情报分析（全球对外政治信号与AI研判）")
         try:
             filtered = core.apply_filters(all_data, filter_days, selected_sources, min_rank, sort_by)
         except Exception:
             filtered = all_data
-        if filtered:
+        signal_items = [it for it in filtered if is_foreign_signal(it)]
+        if not signal_items:
+            st.info("当前筛选条件下暂无全球对外政治信号。")
+        else:
+            profiles = [signal_profile(it) for it in signal_items]
+            actor_c, type_c, tone_c = {}, {}, {}
+            for p in profiles:
+                if p["actors"]:
+                    actor_c[p["actors"][0]] = actor_c.get(p["actors"][0], 0) + 1
+                for t in p["sig_types"][:2]:
+                    type_c[t] = type_c.get(t, 0) + 1
+                tone_c[p["tone"]] = tone_c.get(p["tone"], 0) + 1
+            hard = sum(v for k, v in tone_c.items() if "强硬" in k)
+            soft = sum(v for k, v in tone_c.items() if "缓和" in k)
             c1, c2, c3, c4, c5 = st.columns(5)
-            c1.metric("筛选情报数", len(filtered))
-            c2.metric("总库情报数", len(all_data))
-            c3.metric("涉及信源", len({str(x.get("source", "")) for x in filtered if x.get("source")}))
-            c4.metric("对外政治信号", sum(1 for x in filtered if is_foreign_signal(x)))
-            c5.metric("装备调动情报", sum(1 for x in filtered if is_mil(x)))
-            dates = [safe_time(it).date() for it in filtered if safe_time(it)]
-            if dates:
-                tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
-                st.plotly_chart(px.area(tdf, x="date", y="数量", title="情报趋势变化"), width="stretch")
-        else:
-            st.info("暂无符合筛选条件的数据。")
-    with st.container(border=True):
-        st.subheader("🗺️ 全球航母/舰艇/导弹/战机位置与下一步预测地图")
-        mil_items = [it for it in all_data if is_mil(it)][:30]
-        if not mil_items:
-            st.info("暂无装备调动情报。")
-        else:
-            details = [extract_mil(it) for it in mil_items]
-            e1, e2, e3, e4 = st.columns(4)
-            e1.metric("装备调动情报", len(mil_items))
-            e2.metric("航母/舰艇", sum(1 for d in details if d["equip_type"] in ["航母", "驱逐舰", "舰艇"]))
-            e3.metric("导弹/战机", sum(1 for d in details if d["equip_type"] in ["导弹", "战机"]))
-            e4.metric("下一步预测", sum(1 for d in details if d["next_move"] and "待智能研判" not in d["next_move"]))
-            map_rows = [d for d in details if d.get("lat") is not None and d.get("lon") is not None]
-            if map_rows:
-                df_map = pd.DataFrame(map_rows)
-                fig = px.scatter_geo(df_map, lat="lat", lon="lon", text="model", hover_name="title", hover_data={"equip_type": True, "location": True, "next_move": True, "target": True, "lat": False, "lon": False}, color="equip_type", projection="natural earth")
-                fig.update_traces(marker=dict(size=13, line=dict(width=1.2, color="#ffffff")), textposition="top center")
-                fig.update_layout(height=500, margin=dict(l=0, r=0, t=30, b=0), title="全球具体装备型号与当前位置分布")
-                st.plotly_chart(fig, width="stretch", key=f"dash_mil_map_{safe_key(str([d['model'] for d in map_rows[:5]]))}")
-            st.markdown("#### 🎯 下一步动向预测与针对目标研判")
-            for d in details[:10]:
-                st.markdown(f"- **{d['equip_type']} | {d['model']}**（{d['location']}）：下一步 **{d['next_move']}**；目标：{d['target']}")
+            c1.metric("对外政治信号", len(signal_items))
+            c2.metric("涉及主体", len(actor_c))
+            c3.metric("高优先信号", sum(1 for p in profiles if p["importance"] == "高"))
+            c4.metric("强硬/对抗", hard)
+            c5.metric("缓和/接触", soft)
+            st.info(f"📌 **结构化信号速览：** 第一主体：{'、'.join([f'{k}({v})' for k, v in sorted(actor_c.items(), key=lambda x: -x[1])[:6]])}；主要类型：{'、'.join([f'{k}({v})' for k, v in sorted(type_c.items(), key=lambda x: -x[1])[:5]])}；强硬/对抗 {hard} 条，缓和/接触 {soft} 条。")
 
-with nav_row1[1]:
-    st.subheader("🚀 全球装备当前位置与调度研判")
+            with st.container(border=True):
+                st.markdown("### 🧭 全球对外政治信号 AI 综合内参")
+                scope = st.radio("分析视角", ["🌍 全球对外政治信号总览", "🏛️ 大国战略与外交信号", "🌏 区域热点与阵营动向"], horizontal=True, key="global_analysis_scope")
+                region_focus, power_focus = "全部区域热点", "全部主要大国"
+                if "区域" in scope:
+                    region_focus = st.selectbox("热点区域细分", ["全部区域热点", "俄乌与欧洲", "中东与红海", "印太与台海南海", "美洲与非洲拉美"], key="signal_region_focus")
+                elif "大国" in scope:
+                    power_focus = st.selectbox("大国范围细分", ["全部主要大国", "美中俄欧核心大国", "日英法德印及其他大国"], key="signal_power_focus")
+                scope_key = {"🌍 全球对外政治信号总览": "overview", "🏛️ 大国战略与外交信号": "powers", "🌏 区域热点与阵营动向": "regions"}[scope]
+                sub_focus = power_focus if scope_key == "powers" else (region_focus if scope_key == "regions" else "全量")
+                sub_key = safe_key(sub_focus)
+                report_key = f"global_signal_report_{scope_key}_{sub_key}"
+                scoped = filter_signals(signal_items, scope, region_focus, power_focus)
+                if not scoped:
+                    st.warning("当前视角/细分下暂无匹配信号。")
+                else:
+                    c1, c2 = st.columns(2)
+                    with c1:
+                        if st.button(f"🧠 生成/更新「{scope} - {sub_focus}」AI分析判断", type="primary", width="stretch", key=f"btn_gen_global_report_{scope_key}_{sub_key}") and consume_llm():
+                            with st.spinner("正在生成..."):
+                                if scope_key == "overview":
+                                    ai_src = [enrich_signal(it, "[视角:总览]") for it in scoped[:60]]
+                                    desc = "全球对外政治信号总览"
+                                elif scope_key == "powers":
+                                    ai_src = [enrich_signal(it, f"[视角:大国:{power_focus}]") for it in scoped[:60]]
+                                    desc = f"大国战略与外交信号专题（{power_focus}）"
+                                else:
+                                    ai_src = [enrich_signal(it, f"[视角:区域:{region_focus}]") for it in scoped[:60]]
+                                    desc = f"区域热点与阵营动向专题（{region_focus}）"
+                                try:
+                                    st.session_state[report_key] = core.generate_deep_daily_report(ai_src, desc)
+                                except Exception as e:
+                                    st.error(f"内参生成失败：{e}")
+                    with c2:
+                        if not READONLY and st.session_state.get(report_key) and st.button("📥 保存历史库", width="stretch", key=f"btn_save_global_report_{scope_key}_{sub_key}"):
+                            try:
+                                core.save_deep_report_to_history(st.session_state[report_key], f"{scope}-{sub_focus}")
+                                st.success("已保存")
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"保存失败：{e}")
+                    rep = st.session_state.get(report_key)
+                    if rep:
+                        try:
+                            st.download_button("📥 Markdown", core.make_brief_markdown(f"全球政治信号分析-{scope}", scoped, rep), f"global_political_signals_{scope_key}.md", width="stretch", key=f"dl_md_global_report_{scope_key}_{sub_key}")
+                            st.download_button("📄 Word", core.make_docx_bytes(f"全球政治信号分析-{scope}", scoped, rep), f"global_political_signals_{scope_key}.docx", width="stretch", key=f"dl_docx_global_report_{scope_key}_{sub_key}")
+                        except Exception:
+                            pass
+                        render_formal(scoped[:30], f"全球政治信号分析-{scope}", rep, key_prefix=f"global_report_formal_{scope_key}_{sub_key}")
+                        st.markdown(rep)
+                        render_conf(rep)
+                    else:
+                        st.caption("当前视角尚未生成专属内参，点击上方按钮生成。")
+            with st.container(border=True):
+                st.markdown("### 📋 全部全球对外政治信号（总清单）")
+                render_paged(signal_items, "global_signals", export_title="全球对外政治信号清单", dedup=True)
+
+    elif sub == "🇯🇵 日本全动态":
+        st.subheader("🇯🇵 日本全动态（六大板块）")
+        jp_db = [it for it in all_data if it.get("region_tag") == "日本" or it.get("topic_tag") == "日本动态"]
+        if st.button("🔄 一键抓取日本六大板块", type="primary", width="stretch", key="btn_fetch_jp_all"):
+            with st.spinner("抓取日本六大板块..."):
+                try:
+                    st.session_state["jp_all"] = core.fetch_japan_comprehensive()
+                except Exception as e:
+                    st.error(f"抓取失败：{e}")
+        if st.session_state.get("jp_all"):
+            with st.container(border=True):
+                st.markdown("**📚 最近抓取日本全动态汇总**")
+                render_paged(st.session_state["jp_all"], "jp_all_summary", export_title="日本全动态汇总")
+        try:
+            sections = core.JAPAN_SECTIONS or {}
+        except Exception:
+            sections = {}
+        if sections:
+            sec_names = list(sections.keys())
+            sel_sec = st.radio("选择板块", sec_names, horizontal=True, key="jp_section_radio", label_visibility="collapsed")
+            sec_key = f"jp_{safe_key(sel_sec)}"
+            if st.button(f"🔄 抓取 {sel_sec}", key=f"btn_jp_{safe_key(sel_sec)}", width="stretch"):
+                try:
+                    st.session_state[sec_key] = core.fetch_japan_section(sel_sec)
+                except Exception as e:
+                    st.error(f"抓取失败：{e}")
+            if sec_key in st.session_state:
+                render_paged(st.session_state[sec_key], sec_key, export_title=f"{sel_sec} 简报")
+            elif jp_db:
+                render_paged(jp_db, f"jp_db_{safe_key(sel_sec)}", export_title="日本库内动态")
+        elif jp_db:
+            render_paged(jp_db, "jp_db_all", export_title="日本库内动态")
+
+    elif sub == "🎯 重点追踪":
+        st.subheader("🎯 重点人物与议题追踪")
+        st.caption("军事装备调动见「🛳️ 装备调动」；股票投研见「💹 全球股票投研」。")
+        targets = [
+            ("🇺🇸 美国总统/白宫", '"US President" OR "Donald Trump" OR "White House"', False),
+            ("🇷🇺 普京/俄罗斯", '"Vladimir Putin" OR Kremlin', False),
+            ("🇺🇸 黄仁勋/Nvidia", '"Jensen Huang" OR "Nvidia CEO"', False),
+            ("🚀 马斯克/SpaceX", '"Elon Musk" OR Tesla OR SpaceX', False),
+            ("🇪🇺 欧盟动态", '(EU OR "European Union") AND (policy OR summit OR regulation)', False),
+            ("💻 AI算力/半导体", '"AI computing" OR "AI chips" OR semiconductor OR "artificial intelligence"', False),
+            ("🇨🇳 国内政策与宏观", "中国 政策 OR 国务院 OR 经济 OR 宏观", True),
+            ("🇨🇳 国防与军事", "中国 国防部 OR 解放军 OR 军事演练 OR 台海", True),
+            ("🇨🇳 科技与产业", "中国 科技 OR 芯片 OR 半导体 OR 人工智能 OR 算力 OR 产业", True),
+        ]
+        for title, q, is_cn in targets:
+            tk = f"tr_{safe_key(title)}"
+            with st.container(border=True):
+                c1, c2 = st.columns([3, 1])
+                with c1:
+                    st.subheader(title)
+                with c2:
+                    if st.button("🔄 抓取", key=f"btn_{tk}", width="stretch"):
+                        try:
+                            st.session_state[tk] = core.fetch_google_rss(q, is_cn, 8)
+                        except Exception as e:
+                            st.error(f"抓取失败：{e}")
+                if tk in st.session_state:
+                    render_paged(st.session_state[tk], tk, export_title=title)
+
+elif category == "🛳️ 装备调动":
+    st.subheader("🛳️ 全球装备当前位置与调度研判")
     if st.button("🔄 立即抓取全球军事装备与调动最新情报", type="primary", width="stretch", key="btn_fetch_mil"):
         with st.spinner("抓取中..."):
             try:
@@ -873,188 +1051,82 @@ with nav_row1[1]:
         filtered_all = all_data
     live_items = [it for it in (st.session_state.get("mil_live") or []) if is_mil(it)]
     db_mil = [it for it in filtered_all if is_mil(it)]
+    active = live_items or db_mil
+    if active:
+        clean_items = active[:30]
+        details = [extract_mil(it) for it in clean_items]
+        map_rows = [d for d in details if d.get("lat") is not None and d.get("lon") is not None]
+        if map_rows:
+            df = pd.DataFrame(map_rows)
+            type_colors = {"航母": "#dc2626", "驱逐舰": "#2563eb", "舰艇": "#0ea5e9", "潜艇": "#7c3aed", "战机": "#f59e0b", "导弹": "#db2777", "部队调动": "#059669", "装备调动": "#64748b"}
+            fig = px.scatter_geo(df, lat="lat", lon="lon", text="model", hover_name="title", hover_data={"equip_type": True, "model": True, "location": True, "next_move": True, "target": True, "lat": False, "lon": False}, color="equip_type", color_discrete_map=type_colors, projection="natural earth")
+            fig.update_traces(marker=dict(size=14, line=dict(width=1.5, color="#ffffff")), textposition="top center")
+            fig.update_layout(height=540, margin=dict(l=0, r=0, t=36, b=0), title=dict(text="全球具体装备型号与当前位置分布（悬停查看下一步去向与目标）"))
+            st.plotly_chart(fig, width="stretch", key=f"mil_map_{safe_key(str([r['model'] for r in map_rows[:5]]))}")
+        else:
+            st.info("尚未解析出具体海域/基地坐标。")
+        st.markdown("#### 📋 装备具体位置与动向清单")
+        for d in details:
+            raw_it, url = d["raw"], str(d["raw"].get("url") or "")
+            k = safe_key(f"mil|{item_uid(raw_it)}")
+            ak = f"assess_mil_{k}"
+            with st.container(border=True):
+                st.markdown(f'<div class="mil-card-title">🛳️ {html.escape(d["model"])} <span class="badge badge-mid">{html.escape(d["equip_type"])}</span><span class="badge badge-low">📍 {html.escape(d["location"])}</span></div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="mil-card-line">🧭 <b>下一步去向：</b>{html.escape(d["next_move"])} &nbsp;|&nbsp; 🎯 <b>针对目标：</b>{html.escape(d["target"])}</div>', unsafe_allow_html=True)
+                a_short = d["analysis"].replace("\n", " ").strip()
+                st.markdown(f'<div class="mil-card-sub">📝 <b>分析判断：</b>{html.escape(a_short[:160] + ("…" if len(a_short) > 160 else ""))}</div>', unsafe_allow_html=True)
+                c1, c2, c3 = st.columns([1.2, 1, 1])
+                with c1:
+                    if url:
+                        st.link_button("🔗 原文", url, width="stretch")
+                with c2:
+                    if st.button("🧠 补充研判", key=f"btn_mil_a_{k}", width="stretch") and consume_llm():
+                        with st.spinner("正在生成装备调度研判..."):
+                            rt = str(raw_it.get("title") or d["title"])
+                            try:
+                                txt, _ = core.fetch_article_content_with_cache(url, rt)
+                            except Exception:
+                                txt = ""
+                            st.session_state[ak] = run_smart_assessment(raw_it, txt or d["analysis"], force_mil=True)
+                with c3:
+                    with st.expander("查看完整判断", expanded=False):
+                        st.markdown(d["analysis"])
+                        st.caption(f"时间：{d['time'] or '未知'} | 来源：{d['source'] or '未知'} | 原标题：{d['title']}")
+                if ak in st.session_state:
+                    with st.container(border=True):
+                        st.markdown(st.session_state[ak])
+                        render_conf(st.session_state[ak])
+        with st.container(border=True):
+            st.markdown("### 🧭 全球装备当前位置与调度深度内参")
+            mc1, mc2 = st.columns(2)
+            with mc1:
+                if st.button("🧠 生成/更新装备调度深度内参", type="primary", width="stretch", key="btn_gen_mil_report") and consume_llm():
+                    with st.spinner("正在生成..."):
+                        try:
+                            st.session_state["mil_deep_report"] = core.generate_deep_daily_report(clean_items, "全球装备当前位置、下一步去向、针对目标与准确分析判断")
+                        except Exception as e:
+                            st.error(f"生成失败：{e}")
+            with mc2:
+                if not READONLY and st.session_state.get("mil_deep_report") and st.button("📥 保存历史库", width="stretch", key="btn_save_mil_report"):
+                    try:
+                        core.save_deep_report_to_history(st.session_state["mil_deep_report"], "装备当前位置与调度研判")
+                        st.success("已保存")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"保存失败：{e}")
+            mrep = st.session_state.get("mil_deep_report")
+            if mrep:
+                render_formal(clean_items[:30], "全球装备当前位置与调度深度内参", mrep, key_prefix="mil_report_formal")
+                st.markdown(mrep)
+                render_conf(mrep)
     if live_items:
-        st.success(f"实时抓取到 {len(live_items)} 条装备与调动情报")
         render_paged(live_items, "mil_live", export_title="全球装备与调动实时简报", force_mil=True, dedup=False)
     elif db_mil:
         render_paged(db_mil, "mil_db", export_title="全球军事装备与调动简报", force_mil=True, dedup=False)
     else:
         st.info("暂无装备调动情报。")
 
-with nav_row1[2]:
-    st.subheader("🇯🇵 日本全动态（六大板块）")
-    jp_db = [it for it in all_data if it.get("region_tag") == "日本" or it.get("topic_tag") == "日本动态"]
-    if st.button("🔄 一键抓取日本六大板块", type="primary", width="stretch", key="btn_fetch_jp_all"):
-        with st.spinner("抓取日本六大板块..."):
-            try:
-                st.session_state["jp_all"] = core.fetch_japan_comprehensive()
-            except Exception as e:
-                st.error(f"抓取失败：{e}")
-    if st.session_state.get("jp_all"):
-        render_paged(st.session_state["jp_all"], "jp_all_summary", export_title="日本全动态汇总")
-    try:
-        sections = core.JAPAN_SECTIONS or {}
-    except Exception:
-        sections = {}
-    if sections:
-        for tab, sec in zip(st.tabs(list(sections.keys())), sections.keys()):
-            with tab:
-                sec_key = f"jp_{safe_key(sec)}"
-                if st.button(f"🔄 抓取 {sec}", key=f"btn_jp_{safe_key(sec)}", width="stretch"):
-                    try:
-                        st.session_state[sec_key] = core.fetch_japan_section(sec)
-                    except Exception as e:
-                        st.error(f"抓取失败：{e}")
-                if sec_key in st.session_state:
-                    render_paged(st.session_state[sec_key], sec_key, export_title=f"{sec} 简报")
-                elif jp_db:
-                    render_paged(jp_db, f"jp_db_{safe_key(sec)}", export_title="日本库内动态")
-    elif jp_db:
-        render_paged(jp_db, "jp_db_all", export_title="日本库内动态")
-
-with nav_row1[3]:
-    st.subheader("🔥 重点人物与议题追踪")
-    targets = [
-        ("🇺🇸 美国总统/白宫", '"US President" OR "Donald Trump" OR "White House"', False),
-        ("🇷🇺 普京/俄罗斯", '"Vladimir Putin" OR Kremlin', False),
-        ("🇺🇸 黄仁勋/Nvidia", '"Jensen Huang" OR "Nvidia CEO"', False),
-        ("🚀 马斯克/SpaceX", '"Elon Musk" OR Tesla OR SpaceX', False),
-        ("🇪🇺 欧盟动态", '(EU OR "European Union") AND (policy OR summit OR regulation)', False),
-        ("💻 AI算力/半导体", '"AI computing" OR "AI chips" OR semiconductor OR "artificial intelligence"', False),
-        ("🇨🇳 国内政策与宏观", "中国 政策 OR 国务院 OR 经济 OR 宏观", True),
-        ("🇨🇳 国防与军事", "中国 国防部 OR 解放军 OR 军事演练 OR 台海", True),
-        ("🇨🇳 科技与产业", "中国 科技 OR 芯片 OR 半导体 OR 人工智能 OR 算力 OR 产业", True),
-    ]
-    for title, q, is_cn in targets:
-        tk = f"tr_{safe_key(title)}"
-        with st.container(border=True):
-            c1, c2 = st.columns([3, 1])
-            with c1:
-                st.subheader(title)
-            with c2:
-                if st.button("🔄 抓取", key=f"btn_{tk}", width="stretch"):
-                    try:
-                        st.session_state[tk] = core.fetch_google_rss(q, is_cn, 8)
-                    except Exception as e:
-                        st.error(f"抓取失败：{e}")
-            if tk in st.session_state:
-                render_paged(st.session_state[tk], tk, export_title=title)
-
-with nav_row1[4]:
-    st.subheader("🌐 实时检索")
-    q = st.text_input("关键词", key="live_query")
-    if st.button("🚀 抓取", type="primary", width="stretch", key="btn_fetch_live"):
-        try:
-            st.session_state["live_res"] = core.fetch_google_rss(q, True, 12) or core.fetch_google_rss(q, False, 12)
-        except Exception as e:
-            st.error(f"抓取失败：{e}")
-    if st.session_state.get("live_res"):
-        render_paged(st.session_state["live_res"], "live", export_title="实时检索简报")
-
-with nav_row1[5]:
-    st.subheader("🛰️ AI 混合检索")
-    q = st.text_input("输入检索词", key="sem_query", placeholder="例如：航母位置、导弹部署、台海战机")
-    if st.button("🚀 搜索", type="primary", key="btn_sem_search") and q.strip():
-        try:
-            res, fb = core.hybrid_search(q)
-            if fb:
-                st.warning(fb)
-            st.session_state["sem_res"] = res
-        except Exception as e:
-            st.error(f"检索失败：{e}")
-    if st.session_state.get("sem_res"):
-        render_paged(st.session_state["sem_res"], "sem", show_sim=True, export_title="语义检索简报")
-
-with nav_row2[0]:
-    st.subheader("💬 AI 情报参谋")
-    if "messages" not in st.session_state:
-        st.session_state.messages = []
-    quick = ["今日全球核心风险是什么？", "全球股票走势与投资建议？", "全球政治/外交信号有哪些？", "全球航母/导弹最新动向？"]
-    for i, (qc, text) in enumerate(zip(st.columns(len(quick)), quick)):
-        with qc:
-            if st.button(text, key=f"quick_q_{i}", width="stretch"):
-                st.session_state["assistant_prompt_to_run"] = text
-    for m in st.session_state.messages:
-        with st.chat_message(m["role"]):
-            st.markdown(m["content"])
-    prompt = st.chat_input("输入问题...") or st.session_state.pop("assistant_prompt_to_run", None)
-    if prompt:
-        st.session_state.messages.append({"role": "user", "content": prompt})
-        with st.chat_message("user"):
-            st.markdown(prompt)
-        with st.chat_message("assistant"):
-            try:
-                res = core.rag_answer(prompt, st.session_state.messages[:-1])
-                answer = res.get("answer", "")
-                citations = res.get("citations", [])
-            except Exception as e:
-                answer = f"AI 参谋暂时不可用：{e}"
-                citations = []
-            st.markdown(answer)
-        st.session_state.messages.append({"role": "assistant", "content": answer, "citations": citations})
-
-with nav_row2[1]:
-    st.subheader("📋 判断台账与回测")
-    try:
-        rows = core.fetch_ledger(100)
-    except Exception:
-        rows = []
-    if not rows:
-        st.info("暂无判断台账。")
-    else:
-        for idx, r in enumerate(rows[:50], 1):
-            with st.container(border=True):
-                st.markdown(f"**{r.get('title','')}**")
-                st.caption(f"状态：{r.get('status')} | 置信度：{r.get('confidence')} | 窗口：{r.get('time_window')}")
-                if r.get("verification_hint"):
-                    st.markdown(f'<div class="hint-box">🧪 验证建议：{html.escape(str(r["verification_hint"]))}</div>', unsafe_allow_html=True)
-                st.markdown(str(r.get("assessment", "")))
-
-with nav_row2[2]:
-    st.subheader("🏷️ 实体档案")
-    q = st.text_input("实体名称", key="entity_query")
-    if q.strip():
-        ql = q.lower()
-        matched = [it for it in all_data if ql in str(it.get("title", "")).lower() or ql in str(it.get("title_zh", "")).lower()]
-        if matched:
-            render_paged(matched, "entity", export_title=f"{q} 实体档案")
-        else:
-            st.warning("未找到相关情报。")
-
-with nav_row2[3]:
-    st.subheader("📌 订阅管理")
-    if not READONLY:
-        nm = st.text_input("订阅名称", key="sub_name")
-        kw = st.text_input("关键词", key="sub_keywords")
-        tp = st.text_input("主题标签", key="sub_topics")
-        rg = st.text_input("区域标签", key="sub_regions")
-        if st.button("➕ 保存订阅", type="primary", key="btn_save_sub") and nm.strip():
-            try:
-                core.save_subscription(nm, kw, tp, rg, 2, True, True)
-                st.success("✅ 已保存")
-                st.rerun()
-            except Exception as e:
-                st.error(f"保存失败：{e}")
-    try:
-        subs = core.fetch_subscriptions()
-    except Exception:
-        subs = []
-    for s in subs:
-        with st.container(border=True):
-            st.markdown(f"**{s.get('name')}** | 启用：{s.get('enabled')} | 关键词：{s.get('keywords')}")
-
-with nav_row2[4]:
-    st.subheader("📈 推送与系统审计")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("库内情报", len(all_data))
-    c2.metric("待验证台账", pending_cnt)
-    c3.metric("到期台账", len(due_rows))
-    c4.metric("WECOM配置", "已配置" if os.environ.get("WECOM_WEBHOOK") else "未配置")
-    if st.button("发送测试消息到企业微信", key="btn_audit_test"):
-        res = direct_wecom_send("### 📈 推送审计测试\n> 指挥中心推送通道测试")
-        st.success(res) if res == "success" else st.error(res)
-
-with nav_row2[5]:
+elif category == "💹 全球股票投研":
     st.subheader("💹 全球股票投研")
     stock_items = [
         it for it in all_data
@@ -1119,3 +1191,124 @@ with nav_row2[5]:
         if advice:
             st.markdown(advice)
             render_conf(advice)
+
+elif category == "🔍 检索与AI":
+    sub = st.radio("二级功能", ["🌐 实时检索", "🛰️ AI 语义检索", "🏷️ 实体档案", "💬 AI 参谋"], horizontal=True, key="search_sub", label_visibility="collapsed")
+    if sub == "🌐 实时检索":
+        st.subheader("🌐 实时检索")
+        q = st.text_input("关键词", key="live_query")
+        if st.button("🚀 抓取", type="primary", width="stretch", key="btn_fetch_live"):
+            try:
+                st.session_state["live_res"] = core.fetch_google_rss(q, True, 12) or core.fetch_google_rss(q, False, 12)
+            except Exception as e:
+                st.error(f"抓取失败：{e}")
+        if st.session_state.get("live_res"):
+            render_paged(st.session_state["live_res"], "live", export_title="实时检索简报")
+    elif sub == "🛰️ AI 语义检索":
+        st.subheader("🛰️ AI 混合检索")
+        q = st.text_input("输入检索词", key="sem_query", placeholder="例如：航母位置、导弹部署、台海战机")
+        if st.button("🚀 搜索", type="primary", key="btn_sem_search") and q.strip():
+            try:
+                res, fb = core.hybrid_search(q)
+                if fb:
+                    st.warning(fb)
+                st.session_state["sem_res"] = res
+            except Exception as e:
+                st.error(f"检索失败：{e}")
+        if st.session_state.get("sem_res"):
+            render_paged(st.session_state["sem_res"], "sem", show_sim=True, export_title="语义检索简报")
+    elif sub == "🏷️ 实体档案":
+        st.subheader("🏷️ 实体档案")
+        q = st.text_input("实体名称", key="entity_query")
+        if q.strip():
+            ql = q.lower()
+            matched = []
+            for it in all_data:
+                if ql in str(it.get("title", "")).lower() or ql in str(it.get("title_zh", "")).lower():
+                    matched.append(it)
+                    continue
+                try:
+                    ents = core.parse_entities(it.get("entities"))
+                except Exception:
+                    ents = []
+                if any(ql in str(e.get("text", "")).lower() for e in ents):
+                    matched.append(it)
+            if matched:
+                render_paged(matched, "entity", export_title=f"{q} 实体档案")
+            else:
+                st.warning("未找到相关情报。")
+    elif sub == "💬 AI 参谋":
+        st.subheader("💬 AI 情报参谋")
+        if "messages" not in st.session_state:
+            st.session_state.messages = []
+        quick = ["今日全球核心风险是什么？", "全球股票走势与投资建议？", "全球政治/外交信号有哪些？", "全球航母/导弹最新动向？"]
+        for i, (qc, text) in enumerate(zip(st.columns(len(quick)), quick)):
+            with qc:
+                if st.button(text, key=f"quick_q_{i}", width="stretch"):
+                    st.session_state["assistant_prompt_to_run"] = text
+        for m in st.session_state.messages:
+            with st.chat_message(m["role"]):
+                st.markdown(m["content"])
+        prompt = st.chat_input("输入问题...") or st.session_state.pop("assistant_prompt_to_run", None)
+        if prompt:
+            st.session_state.messages.append({"role": "user", "content": prompt})
+            with st.chat_message("user"):
+                st.markdown(prompt)
+            with st.chat_message("assistant"):
+                try:
+                    res = core.rag_answer(prompt, st.session_state.messages[:-1])
+                    answer = res.get("answer", "")
+                except Exception as e:
+                    answer = f"AI 参谋暂时不可用：{e}"
+                st.markdown(answer)
+            st.session_state.messages.append({"role": "assistant", "content": answer})
+
+elif category == "⚙️ 管理审计":
+    sub = st.radio("二级功能", ["📒 判断台账", "📮 订阅管理", "📈 推送审计"], horizontal=True, key="admin_sub", label_visibility="collapsed")
+    if sub == "📒 判断台账":
+        st.subheader("📒 判断台账与回测")
+        try:
+            rows = core.fetch_ledger(100)
+        except Exception:
+            rows = []
+        if not rows:
+            st.info("暂无判断台账。")
+        else:
+            for idx, r in enumerate(rows[:50], 1):
+                with st.container(border=True):
+                    st.markdown(f"**{r.get('title','')}**")
+                    st.caption(f"状态：{r.get('status')} | 置信度：{r.get('confidence')} | 窗口：{r.get('time_window')}")
+                    if r.get("verification_hint"):
+                        st.markdown(f'<div class="hint-box">🧪 验证建议：{html.escape(str(r["verification_hint"]))}</div>', unsafe_allow_html=True)
+                    st.markdown(str(r.get("assessment", "")))
+    elif sub == "📮 订阅管理":
+        st.subheader("📮 订阅管理")
+        if not READONLY:
+            nm = st.text_input("订阅名称", key="sub_name")
+            kw = st.text_input("关键词", key="sub_keywords")
+            tp = st.text_input("主题标签", key="sub_topics")
+            rg = st.text_input("区域标签", key="sub_regions")
+            if st.button("➕ 保存订阅", type="primary", key="btn_save_sub") and nm.strip():
+                try:
+                    core.save_subscription(nm, kw, tp, rg, 2, True, True)
+                    st.success("✅ 已保存")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"保存失败：{e}")
+        try:
+            subs = core.fetch_subscriptions()
+        except Exception:
+            subs = []
+        for s in subs:
+            with st.container(border=True):
+                st.markdown(f"**{s.get('name')}** | 启用：{s.get('enabled')} | 关键词：{s.get('keywords')}")
+    elif sub == "📈 推送审计":
+        st.subheader("📈 推送与系统审计")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("库内情报", len(all_data))
+        c2.metric("待验证台账", pending_cnt)
+        c3.metric("到期台账", len(due_rows))
+        c4.metric("WECOM配置", "已配置" if os.environ.get("WECOM_WEBHOOK") else "未配置")
+        if st.button("发送测试消息到企业微信", key="btn_audit_test"):
+            res = direct_wecom_send("### 📈 推送审计测试\n> 指挥中心推送通道测试")
+            st.success(res) if res == "success" else st.error(res)
