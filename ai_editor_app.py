@@ -48,7 +48,7 @@ if not st.session_state.logged_in:
                     st.error("❌ 密码错误。")
     st.stop()
 
-# ================= 登录后导入重型模块 =================
+# ================= 重型模块 =================
 import requests
 import plotly.express as px
 import plotly.graph_objects as go
@@ -232,6 +232,30 @@ LOCATION_COORDS = {
 }
 SORTED_LOC = sorted(LOCATION_COORDS.keys(), key=len, reverse=True)
 
+# ================= 地图地理标注数据 =================
+OCEAN_LABELS = [
+    ("太平洋", 10, -150), ("太平洋", 15, 160),
+    ("大西洋", 25, -40), ("大西洋", -20, -20),
+    ("印度洋", -15, 78), ("北冰洋", 83, 0), ("南大洋", -60, 0),
+]
+SEA_LABELS = [
+    ("南海", 14.5, 114.0), ("东海", 28.5, 125.0), ("日本海", 40.0, 135.0), ("菲律宾海", 18.0, 132.0),
+    ("鄂霍次克海", 53.0, 150.0), ("阿拉伯海", 15.0, 65.0), ("孟加拉湾", 15.0, 88.0),
+    ("波斯湾", 26.5, 52.0), ("红海", 20.0, 38.5), ("亚丁湾", 12.0, 47.0),
+    ("地中海", 35.0, 18.0), ("黑海", 43.0, 34.0), ("波罗的海", 57.0, 19.0), ("北海", 56.0, 3.0),
+    ("墨西哥湾", 25.0, -90.0), ("加勒比海", 15.0, -75.0), ("珊瑚海", -18.0, 155.0),
+    ("白令海", 58.0, -175.0), ("巴伦支海", 73.0, 38.0), ("塔斯曼海", -35.0, 160.0),
+]
+COUNTRY_LABELS = [
+    ("中国", 33, 108), ("美国", 39, -98), ("俄罗斯", 60, 90), ("日本", 37, 139),
+    ("印度", 21, 78), ("英国", 54, -2), ("法国", 46, 2), ("德国", 51, 10),
+    ("伊朗", 32, 53), ("沙特", 24, 45), ("以色列", 31.5, 34.5), ("土耳其", 39, 35),
+    ("乌克兰", 49, 32), ("韩国", 36.5, 127.8), ("朝鲜", 40, 127), ("菲律宾", 13, 122),
+    ("澳大利亚", -25, 134), ("印尼", -2, 118), ("越南", 16, 107), ("马来西亚", 4, 102),
+    ("巴基斯坦", 30, 69), ("埃及", 26, 30), ("加拿大", 56, -106), ("巴西", -10, -52),
+    ("墨西哥", 23, -102), ("南非", -29, 24), ("阿根廷", -34, -64),
+]
+
 CHOKEPOINTS = [
     ("台湾海峡", 24.5, 119.5, "bottom left"), ("巴士海峡", 21.5, 121.0, "bottom right"),
     ("宫古海峡", 24.8, 125.5, "top right"), ("对马海峡", 34.5, 129.5, "top left"),
@@ -277,6 +301,15 @@ REGION_VIEWS = {
     "全球咽喉要道": {"proj": "natural earth", "lat": [-55, 78], "lon": [-175, 180]},
 }
 ALL_TYPES = ["航母", "驱逐舰", "舰艇", "潜艇", "战机", "导弹", "部队调动", "装备调动"]
+
+def in_view(lat, lon, vcfg):
+    lat_min, lat_max = vcfg["lat"]
+    lon_min, lon_max = vcfg["lon"]
+    if not (lat_min <= lat <= lat_max):
+        return False
+    if lon_min <= lon_max:
+        return lon_min <= lon <= lon_max
+    return lon >= lon_min or lon <= lon_max
 
 def refine_equip(it, txt):
     if re.search(r"航母|carrier|福特号|尼米兹|里根号|山东舰|辽宁舰|福建舰|出云|加贺", txt, re.I): return "航母"
@@ -385,30 +418,38 @@ def render_mil_map_panel(details, key_prefix="mil"):
     located = [v for v in vessels if v.get("lat") is not None and v.get("lon") is not None]
     unlocated = [v for v in vessels if v.get("lat") is None or v.get("lon") is None]
 
-    st.markdown("#### 🗺️ 专业地理信息态势图：重点船只位置 / 海上通道 / 海峡水道 / 海军基地 / 轨迹与预测")
+    st.markdown("#### 🗺️ 专业地理信息态势图：重点船只位置 / 大洋海域 / 国家标注 / 海上通道 / 海峡水道 / 海军基地 / 轨迹与预测")
     if not located:
-        st.info("暂无可定位装备（纯国家名如“美国/中国/俄罗斯”不会落到陆地中心）。请查看下方未定位清单或抓取带具体海域/基地的新闻。")
+        st.info("暂无可定位装备（纯国家名不会落到陆地中心）。请查看下方未定位清单或抓取带具体海域/基地的新闻。")
         if unlocated:
             st.dataframe(pd.DataFrame([{"装备": v.get("model"), "类型": v.get("equip_type"), "原位置文本": v.get("location"), "下一步预测": v.get("next_move")} for v in unlocated[:30]]), use_container_width=True, hide_index=True)
         return vessels
 
-    c1, c2, c3, c4 = st.columns([1.7, 2.0, 1.3, 1.1])
+    c1, c2, c3 = st.columns([1.7, 2.0, 1.3])
     with c1:
         view_name = st.selectbox("地理视图", list(REGION_VIEWS.keys()), index=0, key=f"{key_prefix}_view")
     with c2:
         selected_types = st.multiselect("装备图层", ALL_TYPES, default=["航母", "驱逐舰", "舰艇", "潜艇", "战机", "导弹"], key=f"{key_prefix}_types")
     with c3:
-        label_mode = st.selectbox("标注模式", ["仅重点装备短标", "全部装备短标", "仅悬停显示"], index=0, key=f"{key_prefix}_labels")
-    with c4:
-        show_geo = st.checkbox("关键地理标注", value=True, key=f"{key_prefix}_geo")
+        label_mode = st.selectbox("装备标注", ["仅重点装备短标", "全部装备短标", "仅悬停显示"], index=0, key=f"{key_prefix}_labels")
 
-    c5, c6, c7 = st.columns([1, 1, 1])
+    c4, c5, c6, c7 = st.columns(4)
+    with c4:
+        show_oceans = st.checkbox("🌊 大洋与海域", value=True, key=f"{key_prefix}_oceans")
     with c5:
-        show_lanes = st.checkbox("主要海上通道", value=True, key=f"{key_prefix}_lanes")
+        show_countries = st.checkbox("🏳️ 国家/地区", value=True, key=f"{key_prefix}_countries")
     with c6:
-        show_chain = st.checkbox("第一岛链", value=(view_name == "第一岛链与西太"), key=f"{key_prefix}_chain")
+        show_choke = st.checkbox("⚓ 海峡/水道", value=True, key=f"{key_prefix}_choke")
     with c7:
-        show_bases = st.checkbox("主要海军基地", value=True, key=f"{key_prefix}_bases")
+        show_bases = st.checkbox("🏛️ 海军基地", value=True, key=f"{key_prefix}_bases")
+
+    c8, c9, c10 = st.columns(3)
+    with c8:
+        show_lanes = st.checkbox("🛣️ 主要海上通道", value=True, key=f"{key_prefix}_lanes")
+    with c9:
+        show_chain = st.checkbox("⛓️ 第一岛链", value=(view_name == "第一岛链与西太"), key=f"{key_prefix}_chain")
+    with c10:
+        focus_select_placeholder = st.empty()
 
     filtered = [v for v in located if not selected_types or v.get("equip_type") in selected_types]
     if not filtered:
@@ -419,13 +460,13 @@ def render_mil_map_panel(details, key_prefix="mil"):
     for v in filtered:
         disp = f"{v.get('equip_type')} | {v.get('model')} | {v.get('location')}"
         vmap[disp] = v
-    sel_label = st.selectbox("🎯 定位/高亮重点船只或装备", ["（不单独高亮）"] + list(vmap.keys()), index=0, key=f"{key_prefix}_focus")
+    with focus_select_placeholder:
+        sel_label = st.selectbox("🎯 高亮重点船只", ["（不单独高亮）"] + list(vmap.keys()), index=0, key=f"{key_prefix}_focus")
     focus_v = vmap.get(sel_label)
 
     seen_coord = {}
     disp_v = []
-    textpos_cycle = ["top center", "bottom center", "top right", "bottom left", "top left", "bottom right"]
-    for idx, v in enumerate(filtered):
+    for v in filtered:
         lat, lon = float(v["lat"]), float(v["lon"])
         base = (round(lat, 1), round(lon, 1))
         cnt = seen_coord.get(base, 0)
@@ -438,15 +479,46 @@ def render_mil_map_panel(details, key_prefix="mil"):
         vv = dict(v)
         vv["disp_lat"] = lat + dlat
         vv["disp_lon"] = lon + dlon
-        vv["textpos"] = textpos_cycle[idx % len(textpos_cycle)]
         disp_v.append(vv)
 
     type_colors = {"航母": "#ef4444", "驱逐舰": "#38bdf8", "舰艇": "#60a5fa", "潜艇": "#a855f7", "战机": "#f59e0b", "导弹": "#ec4899", "部队调动": "#10b981", "装备调动": "#94a3b8"}
     type_sizes = {"航母": 20, "驱逐舰": 15, "舰艇": 12, "潜艇": 16, "战机": 12, "导弹": 12, "部队调动": 11, "装备调动": 10}
     key_types = {"航母", "驱逐舰", "潜艇"}
 
+    vcfg = REGION_VIEWS[view_name]
     fig = go.Figure()
 
+    # 大洋/海域标注（先画底层文字）
+    if show_oceans:
+        ocean_sub = [x for x in OCEAN_LABELS if in_view(x[1], x[2], vcfg)]
+        if ocean_sub:
+            fig.add_trace(go.Scattergeo(
+                lon=[x[2] for x in ocean_sub], lat=[x[1] for x in ocean_sub],
+                mode="text", text=[x[0] for x in ocean_sub],
+                textfont=dict(size=13, color="#38bdf8"),
+                opacity=0.55, hoverinfo="skip", showlegend=False, name="大洋",
+            ))
+        sea_sub = [x for x in SEA_LABELS if in_view(x[1], x[2], vcfg)]
+        if sea_sub:
+            fig.add_trace(go.Scattergeo(
+                lon=[x[2] for x in sea_sub], lat=[x[1] for x in sea_sub],
+                mode="text", text=[x[0] for x in sea_sub],
+                textfont=dict(size=9.5, color="#7dd3fc"),
+                opacity=0.75, hoverinfo="skip", showlegend=False, name="海域",
+            ))
+
+    # 国家/地区标注
+    if show_countries:
+        country_sub = [x for x in COUNTRY_LABELS if in_view(x[1], x[2], vcfg)]
+        if country_sub:
+            fig.add_trace(go.Scattergeo(
+                lon=[x[2] for x in country_sub], lat=[x[1] for x in country_sub],
+                mode="text", text=[x[0] for x in country_sub],
+                textfont=dict(size=10, color="#cbd5e1"),
+                opacity=0.78, hoverinfo="skip", showlegend=False, name="国家",
+            ))
+
+    # 海上通道
     if show_lanes:
         for i, lane in enumerate(SEA_LANES):
             fig.add_trace(go.Scattergeo(
@@ -455,6 +527,7 @@ def render_mil_map_panel(details, key_prefix="mil"):
                 name="主要海上通道" if i == 0 else None, showlegend=(i == 0), hoverinfo="skip",
             ))
 
+    # 第一岛链
     if show_chain:
         fig.add_trace(go.Scattergeo(
             lon=[p[1] for p in FIRST_ISLAND_CHAIN], lat=[p[0] for p in FIRST_ISLAND_CHAIN],
@@ -462,6 +535,7 @@ def render_mil_map_panel(details, key_prefix="mil"):
             name="第一岛链", hovertext="第一岛链", hoverinfo="text",
         ))
 
+    # 轨迹
     for v in disp_v:
         hist = v.get("history") or []
         if len(hist) >= 2:
@@ -471,6 +545,7 @@ def render_mil_map_panel(details, key_prefix="mil"):
                 opacity=0.42, showlegend=False, hoverinfo="skip",
             ))
 
+    # 预测去向
     pred_added = False
     for v in disp_v:
         nlat, nlon = predict_next_coord(v["lat"], v["lon"], str(v.get("next_move") or ""))
@@ -483,6 +558,7 @@ def render_mil_map_panel(details, key_prefix="mil"):
             ))
             pred_added = True
 
+    # 装备点
     for t in ALL_TYPES:
         sub = [v for v in disp_v if v.get("equip_type") == t]
         if not sub:
@@ -511,6 +587,7 @@ def render_mil_map_panel(details, key_prefix="mil"):
             name=t,
         ))
 
+    # 高亮所选
     if focus_v:
         fig.add_trace(go.Scattergeo(
             lon=[focus_v["lon"]], lat=[focus_v["lat"]], mode="markers",
@@ -523,23 +600,23 @@ def render_mil_map_panel(details, key_prefix="mil"):
             name="当前选中", hovertext=str(focus_v.get("model")), hoverinfo="text",
         ))
 
-    if show_geo:
-        fig.add_trace(go.Scattergeo(
-            lon=[c[2] for c in CHOKEPOINTS], lat=[c[1] for c in CHOKEPOINTS],
-            mode="markers+text",
-            text=[c[0] for c in CHOKEPOINTS], textposition=[c[3] for c in CHOKEPOINTS],
-            textfont=dict(size=8.5, color="#fde68a"),
-            marker=dict(size=6.5, color="#fbbf24", symbol="diamond", line=dict(width=1, color="#78350f")),
-            hovertext=[f"关键水道：{c[0]}" for c in CHOKEPOINTS], hoverinfo="text",
-            name="关键海峡/水道",
-        ))
+    # 海峡/水道
+    if show_choke:
+        choke_sub = [c for c in CHOKEPOINTS if in_view(c[1], c[2], vcfg)]
+        if choke_sub:
+            fig.add_trace(go.Scattergeo(
+                lon=[c[2] for c in choke_sub], lat=[c[1] for c in choke_sub],
+                mode="markers+text",
+                text=[c[0] for c in choke_sub], textposition=[c[3] for c in choke_sub],
+                textfont=dict(size=8.5, color="#fde68a"),
+                marker=dict(size=6.5, color="#fbbf24", symbol="diamond", line=dict(width=1, color="#78350f")),
+                hovertext=[f"关键水道：{c[0]}" for c in choke_sub], hoverinfo="text",
+                name="关键海峡/水道",
+            ))
 
-    if show_bases and show_geo:
-        base_sub = BASES
-        if view_name not in ("全球海域总览", "全球咽喉要道"):
-            lat_r = REGION_VIEWS[view_name]["lat"]
-            lon_r = REGION_VIEWS[view_name]["lon"]
-            base_sub = [b for b in BASES if lat_r[0] <= b[1] <= lat_r[1] and lon_r[0] <= b[2] <= lon_r[1]]
+    # 海军基地
+    if show_bases:
+        base_sub = [b for b in BASES if in_view(b[1], b[2], vcfg)]
         if base_sub:
             fig.add_trace(go.Scattergeo(
                 lon=[b[2] for b in base_sub], lat=[b[1] for b in base_sub],
@@ -551,7 +628,6 @@ def render_mil_map_panel(details, key_prefix="mil"):
                 name="主要海军基地/港口",
             ))
 
-    vcfg = REGION_VIEWS[view_name]
     lat_span = abs(vcfg["lat"][1] - vcfg["lat"][0])
     lon_span = abs(vcfg["lon"][1] - vcfg["lon"][0])
     dtick_lat = 5 if lat_span <= 40 else (10 if lat_span <= 90 else 20)
@@ -567,43 +643,22 @@ def render_mil_map_panel(details, key_prefix="mil"):
         showrivers=True, rivercolor="#1e3a8a",
         showframe=True, framecolor="#334155",
         projection=dict(type=vcfg["proj"]),
-        lataxis=dict(
-            range=vcfg["lat"],
-            showgrid=True,
-            gridcolor="#334155",
-            gridwidth=0.5,
-            dtick=dtick_lat,
-        ),
-        lonaxis=dict(
-            range=vcfg["lon"],
-            showgrid=True,
-            gridcolor="#334155",
-            gridwidth=0.5,
-            dtick=dtick_lon,
-        ),
+        lataxis=dict(range=vcfg["lat"], showgrid=True, gridcolor="#334155", gridwidth=0.5, dtick=dtick_lat),
+        lonaxis=dict(range=vcfg["lon"], showgrid=True, gridcolor="#334155", gridwidth=0.5, dtick=dtick_lon),
     )
 
     fig.update_layout(
-        height=630,
+        height=640,
         margin=dict(l=0, r=0, t=32, b=0),
         title=dict(
-            text=f"全球装备地理态势 · {view_name}（金色菱形=海峡水道｜青色三角=基地｜橙虚线=预测去向）",
-            font=dict(size=14, color="#e2e8f0"),
+            text=f"全球装备地理态势 · {view_name}（蓝字=大洋/海域｜灰白字=国家｜金菱形=海峡｜青三角=基地｜橙虚线=预测）",
+            font=dict(size=13, color="#e2e8f0"),
         ),
         geo=geo_cfg,
         paper_bgcolor="#0b1324",
         plot_bgcolor="#0b1324",
         font=dict(color="#e2e8f0"),
-        legend=dict(
-            title=dict(text="图例", font=dict(color="#e2e8f0")),
-            orientation="h",
-            yanchor="bottom",
-            y=1.02,
-            xanchor="right",
-            x=1,
-            font=dict(color="#cbd5e1", size=10),
-            bgcolor="rgba(15,23,42,0.7)",
-        ),
+        legend=dict(title=dict(text="图例", font=dict(color="#e2e8f0")), orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(color="#cbd5e1", size=10), bgcolor="rgba(15,23,42,0.7)"),
         hovermode="closest",
     )
     st.plotly_chart(fig, width="stretch", key=f"{key_prefix}_map_{safe_key(view_name + str([v.get('key') for v in disp_v[:6]]))}")
@@ -633,7 +688,7 @@ def render_mil_map_panel(details, key_prefix="mil"):
             st.dataframe(pd.DataFrame([{"装备": v.get("model"), "类型": v.get("equip_type"), "位置文本": v.get("location"), "下一步": v.get("next_move")} for v in unlocated[:30]]), use_container_width=True, hide_index=True)
     return vessels
 
-# ================= 政治信号与AI研判 =================
+# ================= 政治信号与AI =================
 FOREIGN_RE = re.compile(r"外交|外长|外交部|声明|峰会|会晤|制裁|反制|关税|出口管制|北约|欧盟|联合国|白宫|克里姆林宫|总统|总理|首相|防长|国防部|台海|南海|俄乌|乌克兰|中东|巴以|以色列|伊朗|朝鲜|印太|亚太|美国|俄罗斯|英国|法国|德国|日本|印度|核|警告|谴责|谈判|停火|军援|大选|议会|法案|election|sanctions|tariff|NATO|EU|UN|White House|Kremlin|Pentagon|Taiwan|Ukraine|Middle East|Iran|North Korea", re.I)
 NOISE_RE = re.compile(r"体育|娱乐|明星|彩票|天气|A股|基金净值|财报|营收|净利润|楼市|房价|综艺|电影票房", re.I)
 
@@ -739,12 +794,12 @@ with st.sidebar:
         st.success("✅ 当前无到期台账")
     st.divider()
     st.header("🎛️ 筛选")
-    filter_days = st.select_slider("时间范围", options=[0, 1, 3, 7, 14, 30, 90], value=0, format_func=lambda x: "全部" if x == 0 else f"近{x}天")
+    filter_days = st.select_slider("时间范围", options=[0,1,3,7,14,30,90], value=0, format_func=lambda x: "全部" if x == 0 else f"近{x}天")
     selected_sources = st.multiselect("信源", sources_list, default=[])
-    min_rank_label = st.selectbox("最低信源等级", ["全部", "主流媒体及以上", "通讯社/官方", "仅官方"])
-    min_rank = {"全部": 0, "主流媒体及以上": 2, "通讯社/官方": 3, "仅官方": 4}[min_rank_label]
-    sort_by = st.selectbox("排序", ["最新优先", "热度优先", "相关性优先"])
-    page_size = st.selectbox("每页条数", [5, 10, 20], index=1)
+    min_rank_label = st.selectbox("最低信源等级", ["全部","主流媒体及以上","通讯社/官方","仅官方"])
+    min_rank = {"全部":0,"主流媒体及以上":2,"通讯社/官方":3,"仅官方":4}[min_rank_label]
+    sort_by = st.selectbox("排序", ["最新优先","热度优先","相关性优先"])
+    page_size = st.selectbox("每页条数", [5,10,20], index=1)
     st.checkbox("🔗 只读分享模式", key="readonly_mode")
     READONLY = bool(st.session_state.get("readonly_mode", False))
     if not READONLY and st.button("🔔 测试企业微信", width="stretch", key="btn_test_wecom"):
@@ -794,7 +849,7 @@ def render_paged(items, prefix, page_key=None, export_title="专业简报", forc
         src = it.get("source", "未知")
         pub = str(it.get("published_at") or it.get("seendate") or "")[:16]
         uid = item_uid(it)
-        k = safe_key(f"{prefix}_{start + i}|{uid}")
+        k = safe_key(f"{prefix}_{start+i}|{uid}")
         ak = f"assess_{uid}"
         mil_flag = force_mil or is_mil(it)
         with st.container(border=True):
@@ -837,7 +892,7 @@ def render_paged(items, prefix, page_key=None, export_title="专业简报", forc
 # ================= 顶部平铺导航 =================
 st.markdown(
     '<div class="hero-title">🌍 全球政军情报指挥中心</div>'
-    '<div class="hero-sub">全球热点新闻 · 情报大屏 · 全球情报分析 · 装备调动（专业海图：海峡/水道/基地/轨迹/预测） · 日本动态 · 重点追踪（北约/伊朗/俄乌） · 检索与AI · 股票投研 · 管理审计</div>',
+    '<div class="hero-sub">全球热点新闻 · 情报大屏 · 全球情报分析 · 装备调动（专业海图：大洋/海域/国家/海峡/基地/轨迹/预测） · 日本动态 · 重点追踪（北约/伊朗/俄乌） · 检索与AI · 股票投研 · 管理审计</div>',
     unsafe_allow_html=True,
 )
 MODULES = [
