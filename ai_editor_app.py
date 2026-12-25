@@ -12,6 +12,7 @@ try:
 except Exception:
     pass
 
+# ================= 登录门禁 =================
 if "logged_in" not in st.session_state: st.session_state.logged_in = False
 if "login_fails" not in st.session_state: st.session_state.login_fails = 0
 if "lock_until" not in st.session_state: st.session_state.lock_until = 0
@@ -47,6 +48,7 @@ if not st.session_state.logged_in:
                     st.error("❌ 密码错误。")
     st.stop()
 
+# ================= 登录后导入重型模块 =================
 import requests
 import plotly.express as px
 import plotly.graph_objects as go
@@ -109,9 +111,9 @@ def safe_time(it):
 def item_uid(it):
     return safe_key(f"{str(it.get('title','')).strip()}|{str(it.get('url','')).strip()}")
 
-def short_label(s, n=10):
+def short_label(s, n=9):
     s = str(s or "").strip()
-    return s if len(s) <= n else s[:n - 1] + "…"
+    return s if len(s) <= n else s[: n - 1] + "…"
 
 def direct_wecom_send(content):
     url = os.environ.get("WECOM_WEBHOOK", "").strip()
@@ -140,7 +142,7 @@ MIL_KW_RE = re.compile(
 NON_MIL_RE = re.compile(r"统计局|党组书记|局长|任免|任命|人事调整|职务交接|地方经济|市长|省长|县委书记|市委书记|发改委|财政局|教育厅|卫健委|法院|检察院|政协|人大|选举|就职|辞职|免职|厅局级|地方厅局", re.I)
 BIZ_NOISE_RE = re.compile(r"特斯拉|Tesla|合并传闻|财报|营收|净利润|股价|A股|基金净值|楼市|房价|娱乐|体育|明星|综艺|电影票房", re.I)
 BAD_EQUIP = {"", "其他", "无", "未知", "综合", "其他装备", "N/A", "null", "None"}
-VALID_EQUIP = {"航母", "舰艇", "驱逐舰", "护卫舰", "巡洋舰", "潜艇", "核潜艇", "战机", "战斗机", "轰炸机", "军机", "导弹", "弹道导弹", "巡航导弹", "高超音速导弹", "防空系统", "雷达", "部队/调动", "兵力调动", "舰队", "航母战斗群", "两栖攻击舰", "舰载机"}
+VALID_EQUIP = {"航母","舰艇","驱逐舰","护卫舰","巡洋舰","潜艇","核潜艇","战机","战斗机","轰炸机","军机","导弹","弹道导弹","巡航导弹","高超音速导弹","防空系统","雷达","部队/调动","兵力调动","舰队","航母战斗群","两栖攻击舰","舰载机"}
 
 def detect_equip(it):
     eq = str(it.get("mil_equip_type") or "").strip()
@@ -385,12 +387,11 @@ def render_mil_map_panel(details, key_prefix="mil"):
 
     st.markdown("#### 🗺️ 专业地理信息态势图：重点船只位置 / 海上通道 / 海峡水道 / 海军基地 / 轨迹与预测")
     if not located:
-        st.info("暂无可定位装备（仅纯国家名如“美国/中国/俄罗斯”不会落到陆地中心）。请查看下方未定位清单或抓取带具体海域/基地的新闻。")
+        st.info("暂无可定位装备（纯国家名如“美国/中国/俄罗斯”不会落到陆地中心）。请查看下方未定位清单或抓取带具体海域/基地的新闻。")
         if unlocated:
             st.dataframe(pd.DataFrame([{"装备": v.get("model"), "类型": v.get("equip_type"), "原位置文本": v.get("location"), "下一步预测": v.get("next_move")} for v in unlocated[:30]]), use_container_width=True, hide_index=True)
         return vessels
 
-    # 1) 控制区
     c1, c2, c3, c4 = st.columns([1.7, 2.0, 1.3, 1.1])
     with c1:
         view_name = st.selectbox("地理视图", list(REGION_VIEWS.keys()), index=0, key=f"{key_prefix}_view")
@@ -414,7 +415,6 @@ def render_mil_map_panel(details, key_prefix="mil"):
         st.info("当前图层筛选下暂无可定位装备。")
         return vessels
 
-    # 2) 选择重点船只（用于高亮）
     vmap = {}
     for v in filtered:
         disp = f"{v.get('equip_type')} | {v.get('model')} | {v.get('location')}"
@@ -422,7 +422,6 @@ def render_mil_map_panel(details, key_prefix="mil"):
     sel_label = st.selectbox("🎯 定位/高亮重点船只或装备", ["（不单独高亮）"] + list(vmap.keys()), index=0, key=f"{key_prefix}_focus")
     focus_v = vmap.get(sel_label)
 
-    # 3) 重叠避让
     seen_coord = {}
     disp_v = []
     textpos_cycle = ["top center", "bottom center", "top right", "bottom left", "top left", "bottom right"]
@@ -448,16 +447,14 @@ def render_mil_map_panel(details, key_prefix="mil"):
 
     fig = go.Figure()
 
-    # 主要海上通道
     if show_lanes:
-        for lane in SEA_LANES:
+        for i, lane in enumerate(SEA_LANES):
             fig.add_trace(go.Scattergeo(
                 lon=[p[1] for p in lane], lat=[p[0] for p in lane], mode="lines",
                 line=dict(width=1.1, dash="dot", color="#38bdf8"), opacity=0.28,
-                name="主要海上通道" if lane is SEA_LANES[0] else None, showlegend=(lane is SEA_LANES[0]), hoverinfo="skip",
+                name="主要海上通道" if i == 0 else None, showlegend=(i == 0), hoverinfo="skip",
             ))
 
-    # 第一岛链
     if show_chain:
         fig.add_trace(go.Scattergeo(
             lon=[p[1] for p in FIRST_ISLAND_CHAIN], lat=[p[0] for p in FIRST_ISLAND_CHAIN],
@@ -465,7 +462,6 @@ def render_mil_map_panel(details, key_prefix="mil"):
             name="第一岛链", hovertext="第一岛链", hoverinfo="text",
         ))
 
-    # 历史轨迹
     for v in disp_v:
         hist = v.get("history") or []
         if len(hist) >= 2:
@@ -475,20 +471,18 @@ def render_mil_map_panel(details, key_prefix="mil"):
                 opacity=0.42, showlegend=False, hoverinfo="skip",
             ))
 
-    # 预测去向虚线
     pred_added = False
     for v in disp_v:
         nlat, nlon = predict_next_coord(v["lat"], v["lon"], str(v.get("next_move") or ""))
         if nlat is not None and nlon is not None:
             fig.add_trace(go.Scattergeo(
-                lon=[v["lat"] and v["lon"], nlon], lat=[v["lat"], nlat], mode="lines+markers",
+                lon=[v["lon"], nlon], lat=[v["lat"], nlat], mode="lines+markers",
                 line=dict(width=1.6, dash="dot", color="#fb923c"),
                 marker=dict(size=[0, 7], symbol=["circle", "triangle-up"], color="#fb923c"),
                 opacity=0.72, showlegend=not pred_added, name="预测去向", hoverinfo="skip",
             ))
             pred_added = True
 
-    # 装备点
     for t in ALL_TYPES:
         sub = [v for v in disp_v if v.get("equip_type") == t]
         if not sub:
@@ -517,7 +511,6 @@ def render_mil_map_panel(details, key_prefix="mil"):
             name=t,
         ))
 
-    # 高亮所选
     if focus_v:
         fig.add_trace(go.Scattergeo(
             lon=[focus_v["lon"]], lat=[focus_v["lat"]], mode="markers",
@@ -530,7 +523,6 @@ def render_mil_map_panel(details, key_prefix="mil"):
             name="当前选中", hovertext=str(focus_v.get("model")), hoverinfo="text",
         ))
 
-    # 关键海峡/水道
     if show_geo:
         fig.add_trace(go.Scattergeo(
             lon=[c[2] for c in CHOKEPOINTS], lat=[c[1] for c in CHOKEPOINTS],
@@ -542,7 +534,6 @@ def render_mil_map_panel(details, key_prefix="mil"):
             name="关键海峡/水道",
         ))
 
-    # 主要基地
     if show_bases and show_geo:
         base_sub = BASES
         if view_name not in ("全球海域总览", "全球咽喉要道"):
@@ -561,32 +552,62 @@ def render_mil_map_panel(details, key_prefix="mil"):
             ))
 
     vcfg = REGION_VIEWS[view_name]
+    lat_span = abs(vcfg["lat"][1] - vcfg["lat"][0])
+    lon_span = abs(vcfg["lon"][1] - vcfg["lon"][0])
+    dtick_lat = 5 if lat_span <= 40 else (10 if lat_span <= 90 else 20)
+    dtick_lon = 5 if lon_span <= 50 else (10 if lon_span <= 120 else 30)
+
+    geo_cfg = dict(
+        bgcolor="#07101d",
+        showland=True, landcolor="#1e293b",
+        showocean=True, oceancolor="#07101d",
+        showcountries=True, countrycolor="#475569",
+        showcoastlines=True, coastlinecolor="#60a5fa",
+        showlakes=True, lakecolor="#07101d",
+        showrivers=True, rivercolor="#1e3a8a",
+        showframe=True, framecolor="#334155",
+        projection=dict(type=vcfg["proj"]),
+        lataxis=dict(
+            range=vcfg["lat"],
+            showgrid=True,
+            gridcolor="#334155",
+            gridwidth=0.5,
+            dtick=dtick_lat,
+        ),
+        lonaxis=dict(
+            range=vcfg["lon"],
+            showgrid=True,
+            gridcolor="#334155",
+            gridwidth=0.5,
+            dtick=dtick_lon,
+        ),
+    )
+
     fig.update_layout(
         height=630,
         margin=dict(l=0, r=0, t=32, b=0),
-        title=dict(text=f"全球装备地理态势 · {view_name}（金色菱形=海峡水道｜青色三角=基地｜橙虚线=预测去向）", font=dict(size=14, color="#e2e8f0")),
-        geo=dict(
-            bgcolor="#07101d",
-            showland=True, landcolor="#1e293b",
-            showocean=True, oceancolor="#07101d",
-            showcountries=True, countrycolor="#475569",
-            showcoastlines=True, coastlinecolor="#60a5fa",
-            showlakes=True, lakecolor="#07101d",
-            showrivers=True, rivercolor="#1e3a8a",
-            showframe=True, framecolor="#334155",
-            showgrid=True, gridcolor="#334155", gridwidth=0.5,
-            showticklabels=True, tickfont=dict(color="#94a3b8", size=9),
-            projection_type=vcfg["proj"],
-            lataxis_range=vcfg["lat"], lonaxis_range=vcfg["lon"],
+        title=dict(
+            text=f"全球装备地理态势 · {view_name}（金色菱形=海峡水道｜青色三角=基地｜橙虚线=预测去向）",
+            font=dict(size=14, color="#e2e8f0"),
         ),
-        paper_bgcolor="#0b1324", plot_bgcolor="#0b1324",
+        geo=geo_cfg,
+        paper_bgcolor="#0b1324",
+        plot_bgcolor="#0b1324",
         font=dict(color="#e2e8f0"),
-        legend=dict(title=dict(text="图例", font=dict(color="#e2e8f0")), orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(color="#cbd5e1", size=10), bgcolor="rgba(15,23,42,0.7)"),
+        legend=dict(
+            title=dict(text="图例", font=dict(color="#e2e8f0")),
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="right",
+            x=1,
+            font=dict(color="#cbd5e1", size=10),
+            bgcolor="rgba(15,23,42,0.7)",
+        ),
         hovermode="closest",
     )
     st.plotly_chart(fig, width="stretch", key=f"{key_prefix}_map_{safe_key(view_name + str([v.get('key') for v in disp_v[:6]]))}")
 
-    # 状态表
     table_rows = []
     for v in filtered:
         table_rows.append({
@@ -597,7 +618,6 @@ def render_mil_map_panel(details, key_prefix="mil"):
     st.markdown("#### 📋 已定位重点船只/装备状态表")
     st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
 
-    # 所选详情
     if focus_v:
         with st.container(border=True):
             st.markdown(f"### 🛳️ 当前定位：{focus_v.get('model')}（{focus_v.get('equip_type')}）")
@@ -608,13 +628,12 @@ def render_mil_map_panel(details, key_prefix="mil"):
             if focus_v.get("analysis"):
                 st.info(f"📝 {focus_v.get('analysis')}")
 
-    # 未定位清单
     if unlocated:
         with st.expander(f"⚠️ 未解析出具体海域/基地坐标的装备（{len(unlocated)} 条，不在地图上乱画）"):
             st.dataframe(pd.DataFrame([{"装备": v.get("model"), "类型": v.get("equip_type"), "位置文本": v.get("location"), "下一步": v.get("next_move")} for v in unlocated[:30]]), use_container_width=True, hide_index=True)
     return vessels
 
-# ================= 政治/综合与AI辅助 =================
+# ================= 政治信号与AI研判 =================
 FOREIGN_RE = re.compile(r"外交|外长|外交部|声明|峰会|会晤|制裁|反制|关税|出口管制|北约|欧盟|联合国|白宫|克里姆林宫|总统|总理|首相|防长|国防部|台海|南海|俄乌|乌克兰|中东|巴以|以色列|伊朗|朝鲜|印太|亚太|美国|俄罗斯|英国|法国|德国|日本|印度|核|警告|谴责|谈判|停火|军援|大选|议会|法案|election|sanctions|tariff|NATO|EU|UN|White House|Kremlin|Pentagon|Taiwan|Ukraine|Middle East|Iran|North Korea", re.I)
 NOISE_RE = re.compile(r"体育|娱乐|明星|彩票|天气|A股|基金净值|财报|营收|净利润|楼市|房价|综艺|电影票房", re.I)
 
@@ -775,7 +794,7 @@ def render_paged(items, prefix, page_key=None, export_title="专业简报", forc
         src = it.get("source", "未知")
         pub = str(it.get("published_at") or it.get("seendate") or "")[:16]
         uid = item_uid(it)
-        k = safe_key(f"{prefix}_{start+i}|{uid}")
+        k = safe_key(f"{prefix}_{start + i}|{uid}")
         ak = f"assess_{uid}"
         mil_flag = force_mil or is_mil(it)
         with st.container(border=True):
