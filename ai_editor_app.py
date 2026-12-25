@@ -1200,4 +1200,282 @@ elif module == "🎯 重点追踪":
         ("🇺🇸 美国总统/白宫", '"US President" OR "Donald Trump" OR "White House"', False),
         ("🇷🇺 普京/俄罗斯", '"Vladimir Putin" OR Kremlin', False),
         ("🇺🇸 黄仁勋/Nvidia", '"Jensen Huang" OR "Nvidia CEO"', False),
-        ("🚀 马斯克/SpaceX
+        ("🚀 马斯克/SpaceX", '"Elon Musk" OR Tesla OR SpaceX', False),
+        ("🇪🇺 欧盟动态", '(EU OR "European Union") AND (policy OR summit OR regulation)', False),
+        ("💻 AI算力/半导体", '"AI computing" OR "AI chips" OR semiconductor OR "artificial intelligence"', False),
+        ("🇨🇳 国内政策与宏观", "中国 政策 OR 国务院 OR 经济 OR 宏观", True),
+        ("🇨🇳 国防与军事", "中国 国防部 OR 解放军 OR 军事演练 OR 台海", True),
+        ("🇨🇳 科技与产业", "中国 科技 OR 芯片 OR 半导体 OR 人工智能 OR 算力 OR 产业", True),
+    ]
+    for title, q, is_cn in targets:
+        tk = f"tr_{safe_key(title)}"
+        with st.container(border=True):
+            c1, c2 = st.columns([3, 1])
+            with c1:
+                st.subheader(title)
+            with c2:
+                if st.button("🔄 抓取", key=f"btn_{tk}", width="stretch"):
+                    try:
+                        st.session_state[tk] = core.fetch_google_rss(q, is_cn, 8)
+                    except Exception as e:
+                        st.error(f"抓取失败：{e}")
+            if tk in st.session_state:
+                render_paged(st.session_state[tk], tk, export_title=title)
+
+# ================= 模块：实时检索 =================
+elif module == "🌐 实时检索":
+    st.subheader("🌐 实时检索")
+    q = st.text_input("关键词", key="live_query")
+    if st.button("🚀 抓取", type="primary", width="stretch", key="btn_fetch_live"):
+        try:
+            st.session_state["live_res"] = core.fetch_google_rss(q, True, 12) or core.fetch_google_rss(q, False, 12)
+        except Exception as e:
+            st.error(f"抓取失败：{e}")
+    if st.session_state.get("live_res"):
+        render_paged(st.session_state["live_res"], "live", export_title="实时检索简报")
+
+# ================= 模块：AI 语义检索 =================
+elif module == "🛰️ AI 语义检索":
+    st.subheader("🛰️ AI 混合检索")
+    q = st.text_input("输入检索词", key="sem_query", placeholder="例如：航母位置、导弹部署、台海战机、军事调动")
+    if st.button("🚀 搜索", type="primary", key="btn_sem_search") and q.strip():
+        try:
+            res, fb = core.hybrid_search(q)
+            if fb:
+                st.warning(fb)
+            st.session_state["sem_res"] = res
+        except Exception as e:
+            st.error(f"检索失败：{e}")
+    if st.session_state.get("sem_res"):
+        render_paged(st.session_state["sem_res"], "sem", show_sim=True, export_title="语义检索简报")
+
+# ================= 模块：实体档案 =================
+elif module == "🏷️ 实体档案":
+    st.subheader("🏷️ 实体档案")
+    q = st.text_input("实体名称", key="entity_query")
+    if q.strip():
+        ql = q.lower()
+        matched = []
+        for it in all_data:
+            if ql in str(it.get("title", "")).lower() or ql in str(it.get("title_zh", "")).lower():
+                matched.append(it)
+                continue
+            try:
+                ents = core.parse_entities(it.get("entities"))
+            except Exception:
+                ents = []
+            if any(ql in str(e.get("text", "")).lower() for e in ents):
+                matched.append(it)
+        if matched:
+            render_paged(matched, "entity", export_title=f"{q} 实体档案")
+        else:
+            st.warning("未找到相关情报。")
+
+# ================= 模块：AI 参谋 =================
+elif module == "💬 AI 参谋":
+    st.subheader("💬 AI 情报参谋（带引用与下一步预测）")
+    if "messages" not in st.session_state:
+        st.session_state.messages = []
+    quick = ["今日全球核心风险是什么？", "全球股票走势与投资建议？", "全球政治/外交信号有哪些？", "全球航母/导弹最新动向？"]
+    st.markdown("**⚡ 快捷提问：**")
+    for i, (qc, text) in enumerate(zip(st.columns(len(quick)), quick)):
+        with qc:
+            if st.button(text, key=f"quick_q_{i}", width="stretch"):
+                st.session_state["assistant_prompt_to_run"] = text
+    for m in st.session_state.messages:
+        with st.chat_message(m["role"]):
+            st.markdown(m["content"])
+            if m.get("citations"):
+                with st.expander("📎 引用来源"):
+                    for c in m["citations"]:
+                        st.markdown(f"**[{c['idx']}] {c['title']}** | {c['source']} | {c['time']} | [原文]({c['url']})")
+    prompt = st.chat_input("例如：全球今天释放了哪些重要对外政治信号？") or st.session_state.pop("assistant_prompt_to_run", None)
+    if prompt:
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
+        with st.chat_message("assistant"):
+            try:
+                res = core.rag_answer(prompt, st.session_state.messages[:-1])
+                answer = res.get("answer", "")
+                citations = res.get("citations", [])
+            except Exception as e:
+                answer = f"AI 参谋暂时不可用：{e}"
+                citations = []
+            st.markdown(answer)
+            if citations:
+                with st.expander("📎 引用来源"):
+                    for c in citations:
+                        st.markdown(f"**[{c['idx']}] {c['title']}** | {c['source']} | {c['time']} | [原文]({c['url']})")
+        st.session_state.messages.append({"role": "assistant", "content": answer, "citations": citations})
+
+# ================= 模块：全球股票投研 =================
+elif module == "💹 全球股票投研":
+    st.subheader("💹 全球股票投研（专业行情 + 机构级 AI 投研）")
+    st.caption("K线/MACD/RSI/多标的归一化对比；外部行情不可达时会返回模拟数据并明确标注，全部为模拟时拒绝生成正式投研结论。")
+    stock_items = [
+        it for it in all_data
+        if re.search(r"股票|股市|美股|A股|港股|欧股|日股|标普|纳斯达克|道指|美联储|降息|加息|财报|关税|market|stocks|S&P|Nasdaq|Fed", str(it.get("title", "")) + " " + str(it.get("title_zh", "")), re.I)
+    ][:25]
+    c1, c2 = st.columns([3, 1])
+    with c1:
+        st.markdown("**📰 最新全球股市/宏观资讯**")
+    with c2:
+        if st.button("🔄 抓取全球股票资讯", type="primary", width="stretch", key="btn_fetch_stock_news"):
+            with st.spinner("抓取中..."):
+                try:
+                    q_stock = 'global stocks OR "S&P 500" OR Nasdaq OR "Federal Reserve" OR "interest rate" OR tariffs OR earnings OR "China stocks" OR Nikkei'
+                    st.session_state["stock_news_fetched"] = core.fetch_google_rss(q_stock, False, 12) or core.fetch_google_rss(q_stock, True, 12)
+                except Exception as e:
+                    st.error(f"抓取失败：{e}")
+    active_stock_items = st.session_state.get("stock_news_fetched") or stock_items
+    if active_stock_items:
+        with st.expander(f"📋 查看股票/宏观资讯明细（{len(active_stock_items)} 条）", expanded=False):
+            render_paged(active_stock_items, "stock_news", export_title="全球股票与宏观市场资讯")
+    with st.container(border=True):
+        st.markdown("#### 📈 专业行情与技术分析工作台")
+        c1, c2, c3 = st.columns([3, 1, 1])
+        with c1:
+            selected_keys = st.multiselect("选择标的", list(STOCK_SYMBOLS.keys()), default=["标普500 (^GSPC)", "纳斯达克 (^IXIC)", "上证指数 (000001.SS)", "英伟达 (NVDA)", "特斯拉 (TSLA)"], key="stock_chart_symbols")
+        with c2:
+            period = st.selectbox("时间区间", ["1mo", "3mo", "6mo", "1y", "2y"], index=2, format_func=lambda x: {"1mo": "近1月", "3mo": "近3月", "6mo": "近6月", "1y": "近1年", "2y": "近2年"}[x], key="stock_chart_period")
+        with c3:
+            view_mode = st.selectbox("图表视图", ["自动", "多标的归一化收益对比"], index=0, key="stock_chart_view")
+        technical_summary = ""
+        if selected_keys:
+            all_metrics, chart_frames, rows_table, real_texts = {}, [], [], []
+            for key in selected_keys:
+                df, src, is_real = fetch_stock_history(key, period)
+                m = compute_stock_metrics(df)
+                if not m:
+                    continue
+                all_metrics[key] = (m, src, is_real)
+                d = m["df"].copy()
+                d["标的"] = key
+                chart_frames.append(d)
+                rows_table.append({
+                    "标的": key, "数据源": src, "最新价": round(m["latest"], 2), "日涨跌%": round(m["day_pct"], 2),
+                    "区间涨跌%": round(m["period_pct"], 2), "MA5": round(m["ma5"], 2), "MA20": round(m["ma20"], 2), "MA60": round(m["ma60"], 2),
+                    "均线趋势": m["ma_trend"], "RSI14": round(m["rsi"], 1), "RSI状态": m["rsi_state"], "MACD": m["macd_state"],
+                    "年化波动%": round(m["vol_annual"], 1), "最大回撤%": round(m["max_dd"], 1), "综合信号": m["signal"], "真实数据": is_real,
+                })
+                if is_real:
+                    real_texts.append(f"{key}：最新 {m['latest']:.2f}，日涨跌 {m['day_pct']:.2f}%，区间 {m['period_pct']:.2f}%，MA5 {m['ma5']:.2f}/MA20 {m['ma20']:.2f}/MA60 {m['ma60']:.2f}，{m['ma_trend']}；RSI14 {m['rsi']:.1f}({m['rsi_state']})；MACD {m['macd_state']}；年化波动 {m['vol_annual']:.1f}%；最大回撤 {m['max_dd']:.1f}%；信号 {m['signal']}。数据源：{src}。")
+            if rows_table:
+                metrics_df = pd.DataFrame(rows_table)
+                st.dataframe(metrics_df, width="stretch", hide_index=True)
+                if not any(r["真实数据"] for r in rows_table):
+                    st.error("⚠️ 当前全部为模拟兜底行情，禁止用于正式投研结论。")
+                elif not all(r["真实数据"] for r in rows_table):
+                    st.warning("⚠️ 部分标的为模拟兜底行情，AI 投研仅使用真实行情标的。")
+                technical_summary = "\n".join(real_texts)
+                use_compare = (view_mode != "自动") or len(selected_keys) > 1
+                if not use_compare:
+                    key = selected_keys[0]
+                    m, _, _ = all_metrics[key]
+                    d = m["df"]
+                    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.58, 0.18, 0.24], subplot_titles=(f"{key} K线+均线", "成交量", "RSI(14)"))
+                    fig.add_trace(go.Candlestick(x=d["date"], open=d["open"], high=d["high"], low=d["low"], close=d["close"], name="K线"), row=1, col=1)
+                    for ma_col, color in [("MA5", "#f59e0b"), ("MA20", "#2563eb"), ("MA60", "#7c3aed")]:
+                        fig.add_trace(go.Scatter(x=d["date"], y=d[ma_col], mode="lines", name=ma_col, line=dict(width=1.2, color=color)), row=1, col=1)
+                    fig.add_trace(go.Bar(x=d["date"], y=d["volume"], name="成交量"), row=2, col=1)
+                    fig.add_trace(go.Scatter(x=d["date"], y=d["RSI14"], mode="lines", name="RSI14"), row=3, col=1)
+                    fig.update_layout(height=720, margin=dict(l=0, r=0, t=40, b=0), xaxis_rangeslider_visible=False)
+                    st.plotly_chart(fig, width="stretch", key=f"stock_kline_{safe_key(key + period)}")
+                else:
+                    fig = go.Figure()
+                    for d in chart_frames:
+                        base = float(d["close"].iloc[0]) or 1.0
+                        fig.add_trace(go.Scatter(x=d["date"], y=(d["close"] / base - 1) * 100, mode="lines", name=d["标的"].iloc[0]))
+                    fig.update_layout(height=520, margin=dict(l=0, r=0, t=40, b=0), title="多标的归一化收益对比")
+                    st.plotly_chart(fig, width="stretch", key=f"stock_compare_{safe_key('|'.join(sorted(selected_keys)) + period)}")
+    with st.container(border=True):
+        st.markdown("### 🧠 机构级 AI 全球股票投研报告")
+        sc1, sc2 = st.columns(2)
+        with sc1:
+            if st.button("🧠 生成/更新专业全球股票投研报告", type="primary", width="stretch", key="btn_gen_global_stock_advice") and consume_llm():
+                if not technical_summary.strip():
+                    st.session_state["global_stock_advice"] = "⚠️ 当前没有真实行情数据，已拒绝生成正式投研报告。"
+                else:
+                    with st.spinner("正在生成..."):
+                        st.session_state["global_stock_advice"] = run_global_stock_analysis(active_stock_items, technical_summary)
+        with sc2:
+            if st.session_state.get("global_stock_advice") and not READONLY and st.button("📥 保存历史库", width="stretch", key="btn_save_global_stock_advice"):
+                try:
+                    core.save_deep_report_to_history(st.session_state["global_stock_advice"], "全球股票专业投研报告")
+                    st.success("已保存")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"保存失败：{e}")
+        advice = st.session_state.get("global_stock_advice")
+        if advice:
+            st.markdown(advice)
+            render_conf(advice)
+        else:
+            st.caption("点击上方按钮生成投研报告。")
+
+# ================= 模块：判断台账 =================
+elif module == "📒 判断台账":
+    st.subheader("📒 判断台账与回测")
+    try:
+        rows = core.fetch_ledger(100)
+    except Exception:
+        rows = []
+    if not rows:
+        st.info("暂无判断台账。")
+    else:
+        for idx, r in enumerate(rows[:50], 1):
+            lid = r.get("id") or f"idx{idx}"
+            with st.container(border=True):
+                st.markdown(f"**{r.get('title','')}**")
+                st.caption(f"状态：{r.get('status')} | 置信度：{r.get('confidence')} | 窗口：{r.get('time_window')}")
+                if r.get("verification_hint"):
+                    st.markdown(f'<div class="hint-box">🧪 验证建议：{html.escape(str(r["verification_hint"]))}</div>', unsafe_allow_html=True)
+                with st.expander("查看研判全文"):
+                    st.markdown(str(r.get("assessment", "")))
+
+# ================= 模块：订阅管理 =================
+elif module == "📮 订阅管理":
+    st.subheader("📮 订阅管理")
+    if not READONLY:
+        nm = st.text_input("订阅名称", key="sub_name")
+        kw = st.text_input("关键词", key="sub_keywords")
+        tp = st.text_input("主题标签", key="sub_topics")
+        rg = st.text_input("区域标签", key="sub_regions")
+        if st.button("➕ 保存订阅", type="primary", key="btn_save_sub") and nm.strip():
+            try:
+                core.save_subscription(nm, kw, tp, rg, 2, True, True)
+                st.success("✅ 已保存")
+                st.rerun()
+            except Exception as e:
+                st.error(f"保存失败：{e}")
+    st.divider()
+    try:
+        subs = core.fetch_subscriptions()
+    except Exception:
+        subs = []
+    for s in subs:
+        sid = s.get("id")
+        with st.container(border=True):
+            st.markdown(f"**{s.get('name')}** | 启用：{s.get('enabled')} | 关键词：{s.get('keywords')}")
+            if not READONLY and st.button("🗑️ 删除", key=f"del_sub_{sid}", width="stretch"):
+                try:
+                    core.delete_subscription(sid)
+                except Exception:
+                    pass
+                st.rerun()
+
+# ================= 模块：推送审计 =================
+elif module == "📈 推送审计":
+    st.subheader("📈 推送与系统审计")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("库内情报", len(all_data))
+    c2.metric("待验证台账", pending_cnt)
+    c3.metric("到期台账", len(due_rows))
+    c4.metric("WECOM配置", "已配置" if os.environ.get("WECOM_WEBHOOK") else "未配置")
+    if st.button("发送测试消息到企业微信", key="btn_audit_test"):
+        res = direct_wecom_send("### 📈 推送审计测试\n> 指挥中心推送通道测试")
+        if res == "success":
+            st.success(res)
+        else:
+            st.error(res)
