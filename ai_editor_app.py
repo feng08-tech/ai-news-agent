@@ -85,6 +85,7 @@ st.markdown("""<style>
 .badge-high{background:#fee2e2;color:#991b1b;border-color:#fca5a5}
 .badge-mid{background:#fef3c7;color:#92400e;border-color:#fcd34d}
 .badge-low{background:#e2e8f0;color:#475569;border-color:#cbd5e1}
+.badge-due{background:#fee2e2;color:#991b1b;border-color:#ef4444;font-weight:800}
 .tag-entity{background:#e2e8f0;color:#475569;padding:2px 8px;border-radius:12px;font-size:.78em;margin-right:5px;display:inline-block;margin-top:5px}
 .hint-box{background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;padding:8px 10px;border-radius:8px;font-size:.9em;margin-top:6px}
 .mil-card-title{font-size:1.05rem;font-weight:700;color:#0f172a;margin-bottom:4px}
@@ -92,6 +93,8 @@ st.markdown("""<style>
 .mil-card-sub{font-size:.86rem;color:#475569;margin-top:4px}
 .sig-ai-box{background:#eff6ff;border-left:4px solid #2563eb;padding:8px 10px;border-radius:6px;font-size:.9rem;color:#1e3a8a;margin-top:6px}
 .stock-box{background:#f0fdf4;border-left:4px solid #16a34a;padding:10px 12px;border-radius:6px;font-size:.9rem;color:#14532d;margin-top:6px}
+.due-box{background:#fef2f2;border-left:4px solid #dc2626;padding:8px 10px;border-radius:6px;margin-top:6px}
+.analysis-box{background:#f8fafc;border:1px solid #e2e8f0;padding:10px 12px;border-radius:8px;margin-top:8px}
 </style>""", unsafe_allow_html=True)
 
 MAX_DAILY_LLM = 150
@@ -207,7 +210,7 @@ MODEL_ITEMS = [
     (r"E-3|预警机", "E-3预警机"), (r"歼-?20|J-?20", "歼-20隐身战机"), (r"歼-?16|J-?16", "歼-16战机"),
     (r"歼-?35|J-?35", "歼-35舰载隐身战机"), (r"轰-?6K|轰-?6N|H-?6", "轰-6K/N轰炸机"), (r"运-?20|Y-?20", "运-20运输机"),
     (r"苏-?57|Su-?57", "苏-57战机"), (r"苏-?35|Su-?35", "苏-35战机"), (r"苏-?34|Su-?34", "苏-34战斗轰炸机"),
-    (r"图-?95|Tu-?95", "图-95战略轰炸机"), (r"图-?160|Tu-?160", "图-160战略轰炸机"), (r"战斧|Tomahawk", "战斧巡航导弹"),
+    (r"图-?95|Tu-?95", "图-95战略轰炸机"), (r"图-?160|Tu-160", "图-160战略轰炸机"), (r"战斧|Tomahawk", "战斧巡航导弹"),
     (r"标准-?6|SM-?6", "标准-6防空/反舰导弹"), (r"爱国者|PAC-?3", "爱国者PAC-3防空系统"), (r"萨德|THAAD", "萨德反导系统"),
     (r"堤丰|Typhon", "堤丰中程导弹系统"), (r"海马斯|HIMARS", "海马斯火箭炮/导弹系统"), (r"ATACMS", "ATACMS陆军战术导弹"),
     (r"东风-?21D?|DF-?21", "东风-21D反舰弹道导弹"), (r"东风-?26|DF-?26", "东风-26中远程弹道导弹"),
@@ -631,7 +634,7 @@ except Exception as e:
 
 sources_list = sorted({str(x.get("source", "")) for x in all_data if x.get("source")})[:30] if all_data else []
 
-# ================= 侧边栏：仅监控和筛选 =================
+# ================= 侧边栏：监控 + 筛选 + 一键跳转到期台账 =================
 with st.sidebar:
     st.header("📊 系统监控")
     st.caption(f"库内：{len(all_data)} 条 | AI调用：{st.session_state.llm_calls}/{MAX_DAILY_LLM}")
@@ -640,7 +643,13 @@ with st.sidebar:
         if gh_status.get("url"):
             st.link_button("查看 Actions", gh_status["url"], width="stretch")
     if due_rows:
-        st.warning(f"🔔 判断台账 {len(due_rows)} 条到期")
+        st.error(f"🔔 判断台账 {len(due_rows)} 条已到期")
+        if st.button("👉 立即查看到期台账", width="stretch", key="btn_jump_due_ledger", type="primary"):
+            st.session_state["main_module"] = "📒 判断台账"
+            st.session_state["ledger_view"] = "due"
+            st.rerun()
+    else:
+        st.success("✅ 当前无到期台账")
     st.divider()
     st.header("🎛️ 筛选")
     filter_days = st.select_slider("时间范围", options=[0,1,3,7,14,30,90], value=0, format_func=lambda x: "全部" if x == 0 else f"近{x}天")
@@ -825,7 +834,7 @@ def render_paged(items, prefix, show_sim=False, page_key=None, export_title="专
     for i, it in enumerate(filtered[start:start + page_size]):
         render_card(it, f"{prefix}_{start + i}", show_sim=show_sim, force_mil=force_mil)
 
-# ================= 顶部平铺导航（恢复到最开始的平铺模式） =================
+# ================= 顶部平铺导航 =================
 st.markdown(
     '<div class="hero-title">🌍 全球政军情报指挥中心</div>'
     '<div class="hero-sub">全模块顶部平铺导航 · 全球情报分析 · 装备当前位置与调度 · 日本动态 · 重点追踪 · 检索与AI · 全球股票投研 · 管理审计</div>',
@@ -849,7 +858,7 @@ MODULES = [
 ]
 module = st.radio("模块导航", MODULES, horizontal=True, key="main_module", label_visibility="collapsed")
 
-# ================= 各模块独立渲染（只执行当前模块） =================
+# ================= 各模块独立渲染 =================
 if module == "📊 情报大屏":
     with st.container(border=True):
         st.subheader("📈 全球情报分析大屏")
@@ -1267,22 +1276,165 @@ elif module == "💹 全球股票投研":
             st.markdown(advice)
             render_conf(advice)
 
+# ================= 模块：判断台账（重点优化：到期置顶 + 默认筛选 + 分析直接展示） =================
 elif module == "📒 判断台账":
     st.subheader("📒 判断台账与回测")
     try:
-        rows = core.fetch_ledger(100)
+        ledger_rows = list(core.fetch_ledger(200) or [])
     except Exception:
-        rows = []
-    if not rows:
+        ledger_rows = []
+    due_ids = {str(r.get("id")) for r in (due_rows or []) if r.get("id")}
+    known_ids = {str(r.get("id")) for r in ledger_rows if r.get("id")}
+    for dr in (due_rows or []):
+        if str(dr.get("id")) not in known_ids:
+            ledger_rows.insert(0, dr)
+            known_ids.add(str(dr.get("id")))
+
+    if not ledger_rows:
         st.info("暂无判断台账。")
     else:
-        for idx, r in enumerate(rows[:50], 1):
-            with st.container(border=True):
-                st.markdown(f"**{r.get('title','')}**")
-                st.caption(f"状态：{r.get('status')} | 置信度：{r.get('confidence')} | 窗口：{r.get('time_window')}")
-                if r.get("verification_hint"):
-                    st.markdown(f'<div class="hint-box">🧪 验证建议：{html.escape(str(r["verification_hint"]))}</div>', unsafe_allow_html=True)
-                st.markdown(str(r.get("assessment", "")))
+        due_cnt = sum(1 for r in ledger_rows if str(r.get("id")) in due_ids)
+        pending_rows_cnt = sum(1 for r in ledger_rows if str(r.get("status", "待验证")) in ("待验证", "待核实", "部分正确", "", "None"))
+        done_cnt = len(ledger_rows) - pending_rows_cnt
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("台账总数", len(ledger_rows))
+        c2.metric("🔴 已到期", due_cnt)
+        c3.metric("⏳ 待验证", pending_rows_cnt)
+        c4.metric("✅ 已验证/证伪/部分正确", done_cnt)
+
+        if due_cnt > 0:
+            st.error(f"🔔 当前有 **{due_cnt}** 条判断台账已到期，默认已为你筛选到期项，研判分析结果直接展开在下方。")
+
+        ctrl1, ctrl2 = st.columns([2, 2])
+        with ctrl1:
+            if "ledger_view" not in st.session_state:
+                st.session_state["ledger_view"] = "due" if due_cnt > 0 else "all"
+            ledger_view = st.radio(
+                "台账视图",
+                options=["due", "pending", "done", "all"],
+                key="ledger_view",
+                horizontal=True,
+                format_func=lambda x: {
+                    "due": f"🔔 仅看已到期 ({due_cnt})",
+                    "pending": f"⏳ 全部待验证 ({pending_rows_cnt})",
+                    "done": f"✅ 已验证/已处理 ({done_cnt})",
+                    "all": f"🗂️ 全部台账 ({len(ledger_rows)})",
+                }[x],
+            )
+        with ctrl2:
+            ledger_kw = st.text_input("🔍 搜索标题/研判内容", key="ledger_search", placeholder="输入关键词快速定位某条到期判断")
+
+        def is_row_due(r):
+            return str(r.get("id")) in due_ids
+
+        def is_row_done(r):
+            stt = str(r.get("status", "待验证"))
+            return stt in ("已验证", "证伪", "部分正确", "已处理")
+
+        filtered_rows = []
+        for r in ledger_rows:
+            if ledger_view == "due" and not is_row_due(r):
+                continue
+            if ledger_view == "pending" and is_row_done(r):
+                continue
+            if ledger_view == "done" and not is_row_done(r):
+                continue
+            if ledger_kw.strip():
+                kw = ledger_kw.strip().lower()
+                hay = f"{r.get('title','')} {r.get('assessment','')} {r.get('verification_hint','')}".lower()
+                if kw not in hay:
+                    continue
+            filtered_rows.append(r)
+
+        # 到期置顶，其余按时间/更新倒序
+        def row_sort(r):
+            due_flag = 1 if is_row_due(r) else 0
+            t_str = str(r.get("updated_at") or r.get("created_at") or r.get("due_at") or r.get("next_check_at") or "")
+            return (due_flag, t_str)
+
+        filtered_rows.sort(key=row_sort, reverse=True)
+
+        if not filtered_rows:
+            if ledger_view == "due" and due_cnt == 0:
+                st.success("✅ 当前没有到期台账。")
+            else:
+                st.info("当前筛选/搜索条件下没有台账记录。")
+        else:
+            st.caption(f"当前显示 {len(filtered_rows)} 条台账")
+            for idx, r in enumerate(filtered_rows[:50], 1):
+                lid = str(r.get("id") or f"idx{idx}")
+                due_flag = is_row_due(r)
+                status_val = str(r.get("status") or "待验证")
+                assessment_text = str(r.get("assessment") or "").strip()
+                hint_text = str(r.get("verification_hint") or "").strip()
+
+                with st.container(border=True):
+                    # 标题行 + 徽章
+                    badge_html = ""
+                    if due_flag:
+                        badge_html += '<span class="badge badge-due">🔴 已到期</span>'
+                    else:
+                        badge_html += f'<span class="badge badge-low">{html.escape(status_val)}</span>'
+                    if r.get("confidence"):
+                        badge_html += f'<span class="badge badge-high">置信度：{html.escape(str(r.get("confidence")))}</span>'
+                    if r.get("urgency"):
+                        badge_html += f'<span class="badge badge-mid">紧迫度：{html.escape(str(r.get("urgency")))}</span>'
+                    if r.get("time_window"):
+                        badge_html += f'<span class="badge badge-low">窗口：{html.escape(str(r.get("time_window")))}</span>'
+
+                    st.subheader(f"{idx}. {r.get('title', '无标题')}")
+                    st.markdown(badge_html, unsafe_allow_html=True)
+
+                    meta_parts = [f"状态：{status_val}"]
+                    for k_label, k_field in [("到期/核验时间", "due_at"), ("下次核验", "next_check_at"), ("更新时间", "updated_at"), ("创建时间", "created_at")]:
+                        if r.get(k_field):
+                            meta_parts.append(f"{k_label}：{str(r.get(k_field))[:16]}")
+                    st.caption(" ｜ ".join(meta_parts))
+
+                    if hint_text:
+                        st.markdown(f'<div class="hint-box">🧪 <b>验证建议：</b>{html.escape(hint_text)}</div>', unsafe_allow_html=True)
+
+                    # 关键优化：分析结果直接展示，不再藏在多层折叠里，方便一眼看到
+                    st.markdown("#### 📄 研判分析结果")
+                    if assessment_text:
+                        with st.container(border=True):
+                            st.markdown(assessment_text)
+                            render_conf(assessment_text)
+                    else:
+                        st.warning("这条台账没有保存研判分析全文。")
+
+                    # 操作区
+                    if not READONLY:
+                        c1, c2, c3 = st.columns([2, 1, 1])
+                        opts = ["待验证", "已验证", "证伪", "部分正确"]
+                        default_idx = opts.index(status_val) if status_val in opts else 0
+                        with c1:
+                            new_status = st.selectbox("更新验证状态", opts, index=default_idx, key=f"ledger_st_{lid}")
+                        with c2:
+                            if st.button("💾 保存状态", key=f"ledger_save_{lid}", width="stretch", type="primary"):
+                                try:
+                                    core.update_ledger_status(r.get("id"), new_status)
+                                    st.success("已更新状态")
+                                    try:
+                                        load_dashboard_data.clear()
+                                    except Exception:
+                                        pass
+                                    st.rerun()
+                                except Exception as e:
+                                    st.error(f"更新失败：{e}")
+                        with c3:
+                            if st.button("⏰ 延后7天", key=f"ledger_snooze_{lid}", width="stretch"):
+                                try:
+                                    core.snooze_ledger(r.get("id"), 7)
+                                    st.success("已延后 7 天")
+                                    try:
+                                        load_dashboard_data.clear()
+                                    except Exception:
+                                        pass
+                                    st.rerun()
+                                except Exception as e:
+                                    st.error(f"延后失败：{e}")
 
 elif module == "📮 订阅管理":
     st.subheader("📮 订阅管理")
