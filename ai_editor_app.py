@@ -1,5 +1,5 @@
 import os, re, math, time, html
-from datetime import datetime
+from datetime import datetime, timedelta
 import pandas as pd
 import streamlit as st
 
@@ -86,6 +86,7 @@ st.markdown("""<style>
 .badge-mid{background:#fef3c7;color:#92400e;border-color:#fcd34d}
 .badge-low{background:#e2e8f0;color:#475569;border-color:#cbd5e1}
 .badge-due{background:#fee2e2;color:#991b1b;border-color:#ef4444;font-weight:800}
+.badge-hot{background:#fff7ed;color:#c2410c;border-color:#fdba74;font-weight:800}
 .tag-entity{background:#e2e8f0;color:#475569;padding:2px 8px;border-radius:12px;font-size:.78em;margin-right:5px;display:inline-block;margin-top:5px}
 .hint-box{background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;padding:8px 10px;border-radius:8px;font-size:.9em;margin-top:6px}
 .mil-card-title{font-size:1.05rem;font-weight:700;color:#0f172a;margin-bottom:4px}
@@ -93,6 +94,7 @@ st.markdown("""<style>
 .mil-card-sub{font-size:.86rem;color:#475569;margin-top:4px}
 .sig-ai-box{background:#eff6ff;border-left:4px solid #2563eb;padding:8px 10px;border-radius:6px;font-size:.9rem;color:#1e3a8a;margin-top:6px}
 .stock-box{background:#f0fdf4;border-left:4px solid #16a34a;padding:10px 12px;border-radius:6px;font-size:.9rem;color:#14532d;margin-top:6px}
+.hot-box{background:#fff7ed;border-left:4px solid #ea580c;padding:8px 10px;border-radius:6px;margin-top:6px}
 </style>""", unsafe_allow_html=True)
 
 MAX_DAILY_LLM = 150
@@ -208,7 +210,7 @@ MODEL_ITEMS = [
     (r"E-3|预警机", "E-3预警机"), (r"歼-?20|J-?20", "歼-20隐身战机"), (r"歼-?16|J-?16", "歼-16战机"),
     (r"歼-?35|J-?35", "歼-35舰载隐身战机"), (r"轰-?6K|轰-?6N|H-?6", "轰-6K/N轰炸机"), (r"运-?20|Y-?20", "运-20运输机"),
     (r"苏-?57|Su-?57", "苏-57战机"), (r"苏-?35|Su-?35", "苏-35战机"), (r"苏-?34|Su-?34", "苏-34战斗轰炸机"),
-    (r"图-?95|Tu-?95", "图-95战略轰炸机"), (r"图-?160|Tu-?160", "图-160战略轰炸机"), (r"战斧|Tomahawk", "战斧巡航导弹"),
+    (r"图-?95|Tu-?95", "图-95战略轰炸机"), (r"图-?160|Tu-160", "图-160战略轰炸机"), (r"战斧|Tomahawk", "战斧巡航导弹"),
     (r"标准-?6|SM-?6", "标准-6防空/反舰导弹"), (r"爱国者|PAC-?3", "爱国者PAC-3防空系统"), (r"萨德|THAAD", "萨德反导系统"),
     (r"堤丰|Typhon", "堤丰中程导弹系统"), (r"海马斯|HIMARS", "海马斯火箭炮/导弹系统"), (r"ATACMS", "ATACMS陆军战术导弹"),
     (r"东风-?21D?|DF-?21", "东风-21D反舰弹道导弹"), (r"东风-?26|DF-?26", "东风-26中远程弹道导弹"),
@@ -608,6 +610,110 @@ def run_global_stock_analysis(stock_items, technical_summary=""):
         return out
     return f"### 📈 全球股票专业投研报告（本地结构化兜底）\n\n## 1. 执行摘要与市场温度\n{technical_summary}\n\n## 2. 宏观与估值\n关注美联储路径、美债收益率、美元、通胀与盈利预期。\n\n## 3. 行业配置矩阵\n- AI算力/半导体：超配\n- 国防安全：标配偏超配\n- 能源资源：标配\n- 高股息防御：标配\n- 关税敏感出口链：低配\n\n## 4. 组合与风险预算\n稳健型35%-50%；均衡型55%-70%；进取型75%-85%。单一高波动板块不超25%。\n\n## 5. 风险提示与免责声明\n本文仅供研究参考，不构成买卖建议或收益承诺；市场有风险，投资需谨慎。"
 
+# ================= 全球热点新闻抓取与热度 =================
+HOT_QUERIES = [
+    ("冲突与安全", 'global conflict OR war OR military strike OR ceasefire OR NATO OR "United Nations"'),
+    ("大国与外交", '"United States" OR China OR Russia OR EU OR summit OR sanctions OR tariff'),
+    ("亚太与台海南海", 'Taiwan OR "South China Sea" OR Japan OR Korea OR Philippines OR Indo-Pacific'),
+    ("中东与红海", 'Iran OR Israel OR Gaza OR "Red Sea" OR Houthi OR Syria OR Saudi'),
+    ("俄乌与欧洲", 'Ukraine OR Russia OR NATO OR Europe OR Poland OR Baltic'),
+    ("全球经济与市场", '"Federal Reserve" OR inflation OR "interest rate" OR oil OR OPEC OR trade OR tariff'),
+    ("AI与科技", 'AI OR semiconductor OR chip OR Nvidia OR "artificial intelligence" OR technology'),
+]
+
+HOT_BOOST_RE = re.compile(r"战争|冲突|空袭|导弹|袭击|停火|制裁|关税|大选|总统|峰会|北约|欧盟|联合国|台海|南海|红海|伊朗|以色列|乌克兰|俄罗斯|白宫|外交部|央行|美联储|降息|加息|芯片|半导体|AI|航母|军演|war|conflict|strike|missile|ceasefire|sanctions|tariff|election|summit|NATO|UN|Taiwan|South China Sea|Fed|interest rate|chip|semiconductor", re.I)
+
+def hot_score(it):
+    cluster_size = int(it.get("_cluster_size") or 1)
+    try:
+        lv = int(core.get_source_level(str(it.get("title") or ""), str(it.get("source") or "")).get("level", 1))
+    except Exception:
+        lv = 1
+    txt = f"{it.get('title','')} {it.get('title_zh','')} {it.get('summary','')}"
+    kw_hits = len(set(m.group(0).lower() for m in HOT_BOOST_RE.finditer(txt)))
+    t = safe_time(it)
+    recency = 0
+    if t:
+        hours = max(0, (datetime.now() - t.replace(tzinfo=None)).total_seconds() / 3600)
+        recency = max(0, 30 - hours) if hours <= 72 else 0
+    return cluster_size * 18 + lv * 8 + min(kw_hits, 6) * 6 + recency
+
+def fetch_hot_news(force=False):
+    cache_key = "hot_news_cache"
+    now = time.time()
+    if not force and st.session_state.get(cache_key):
+        ts, data = st.session_state[cache_key]
+        if now - ts < 600:
+            return data
+    raw_items = []
+    for label, q in HOT_QUERIES:
+        for is_cn in (False, True):
+            try:
+                res = core.fetch_google_rss(q, is_cn, 6) or []
+                for it in res:
+                    it = dict(it)
+                    it["_hot_category"] = label
+                    raw_items.append(it)
+            except Exception:
+                continue
+    if not raw_items:
+        return []
+    # 去重
+    seen, uniq = set(), []
+    for it in raw_items:
+        u = item_uid(it)
+        if u in seen:
+            continue
+        seen.add(u)
+        uniq.append(it)
+    # 事件聚类
+    try:
+        if event_dedup and len(uniq) > 1:
+            uniq = event_dedup.dedup_for_push(uniq, 0.58, 72)
+    except Exception:
+        pass
+    for it in uniq:
+        it["_hot_score"] = hot_score(it)
+    uniq.sort(key=lambda x: (x.get("_hot_score", 0), safe_time(x).timestamp() if safe_time(x) else 0), reverse=True)
+    st.session_state[cache_key] = (now, uniq)
+    return uniq
+
+def generate_hot_summary_report(items):
+    top = items[:15]
+    lines = [f"### 🌍 今日全球热点速览（{datetime.now().strftime('%Y-%m-%d %H:%M')}）", ""]
+    for i, it in enumerate(top, 1):
+        title = str(it.get("title_zh") or it.get("title") or "").strip()
+        src = str(it.get("source") or "")
+        t = str(it.get("published_at") or it.get("seendate") or "")[:16]
+        cat = str(it.get("_hot_category") or "")
+        score = int(it.get("_hot_score") or 0)
+        size = int(it.get("_cluster_size") or 1)
+        tag = f"（{size}源）" if size > 1 else ""
+        lines.append(f"{i}. **[{cat}] {title}**{tag}（热度 {score}｜{src}｜{t}）")
+    lines.append("")
+    lines.append("#### 🤖 AI 综合速览判断")
+    compact = "\n".join([f"- [{it.get('_hot_category','')}] {it.get('title_zh') or it.get('title','')}（{it.get('source','')}）" for it in top[:12]])
+    prompt = f"""你是全球情报总编辑。基于以下今日全球热点新闻，输出简洁的全球热点速览（Markdown，600字以内），包括：
+1. 今日最核心的3个热点与一句话判断
+2. 区域风险温度（高/中/低）
+3. 后续最值得关注的3个观察点
+禁止编造未给出的新闻。
+
+【今日热点】
+{compact}"""
+    ai = call_deepseek(prompt, 1200)
+    if ai:
+        lines.append(ai)
+    else:
+        lines.append("（AI 暂不可用，以下为本地汇总）\n")
+        lines.append(f"- 今日热点共 {len(items)} 条，多源合并热点 {sum(1 for x in items if int(x.get('_cluster_size') or 1) > 1)} 条。")
+        cat_count = {}
+        for it in top:
+            c = str(it.get("_hot_category") or "综合")
+            cat_count[c] = cat_count.get(c, 0) + 1
+        lines.append("- 分类分布：" + "；".join([f"{k}({v})" for k, v in sorted(cat_count.items(), key=lambda x: -x[1])]))
+    return "\n".join(lines)
+
 # ================= 数据加载 =================
 @st.cache_data(ttl=300, show_spinner=False)
 def load_dashboard_data():
@@ -835,11 +941,12 @@ def render_paged(items, prefix, show_sim=False, page_key=None, export_title="专
 # ================= 顶部平铺导航 =================
 st.markdown(
     '<div class="hero-title">🌍 全球政军情报指挥中心</div>'
-    '<div class="hero-sub">全模块顶部平铺导航 · 全球情报分析 · 装备当前位置与调度 · 日本动态 · 重点追踪 · 检索与AI · 全球股票投研 · 管理审计</div>',
+    '<div class="hero-sub">全模块顶部平铺导航 · 全球热点新闻 · 全球情报分析 · 装备当前位置与调度 · 日本动态 · 重点追踪 · 检索与AI · 全球股票投研 · 管理审计</div>',
     unsafe_allow_html=True,
 )
 
 MODULES = [
+    "🔥 全球热点新闻",
     "📊 情报大屏",
     "📈 全球情报分析",
     "🛳️ 装备与调动",
@@ -856,8 +963,176 @@ MODULES = [
 ]
 module = st.radio("模块导航", MODULES, horizontal=True, key="main_module", label_visibility="collapsed")
 
-# ================= 模块渲染 =================
-if module == "📊 情报大屏":
+# ================= 模块：全球热点新闻 =================
+if module == "🔥 全球热点新闻":
+    st.subheader("🔥 全球热点新闻（每日最新 + 热度排序 + AI速览）")
+    st.caption("自动聚合 7 类全球热点（冲突安全/大国博弈/台海南海/中东/俄乌/全球经济/AI科技），中英文来源合并、事件聚类去重并按热度排序。")
+
+    c1, c2 = st.columns([1, 1])
+    with c1:
+        if st.button("🔄 立即刷新全球热点", type="primary", width="stretch", key="btn_refresh_hot"):
+            with st.spinner("正在抓取全球热点并合并去重..."):
+                hot_items = fetch_hot_news(force=True)
+    with c2:
+        st.caption("缓存 10 分钟；点击刷新可强制重新抓取。")
+
+    hot_items = fetch_hot_news(force=False)
+    if not hot_items:
+        st.info("暂未抓取到全球热点新闻，请点击上方刷新。")
+    else:
+        # 时间与分类筛选
+        f1, f2, f3 = st.columns([1, 1, 1])
+        with f1:
+            hot_time = st.selectbox("时间范围", ["今日", "近3天", "近7天", "全部"], index=1, key="hot_time_filter")
+        with f2:
+            cats = ["全部"] + [x[0] for x in HOT_QUERIES]
+            hot_cat = st.selectbox("热点分类", cats, index=0, key="hot_cat_filter")
+        with f3:
+            only_multi = st.checkbox("只看多源合并热点", key="hot_multi_filter")
+
+        now = datetime.now()
+        filtered_hot = []
+        for it in hot_items:
+            if hot_cat != "全部" and str(it.get("_hot_category") or "") != hot_cat:
+                continue
+            if only_multi and int(it.get("_cluster_size") or 1) <= 1:
+                continue
+            if hot_time != "全部":
+                days = {"今日": 1, "近3天": 3, "近7天": 7}[hot_time]
+                t = safe_time(it)
+                if t and (now - t.replace(tzinfo=None)).total_seconds() > days * 86400:
+                    continue
+            filtered_hot.append(it)
+
+        filtered_hot.sort(key=lambda x: (x.get("_hot_score", 0), safe_time(x).timestamp() if safe_time(x) else 0), reverse=True)
+
+        h1, h2, h3, h4 = st.columns(4)
+        h1.metric("当前热点数", len(filtered_hot))
+        h2.metric("多源合并热点", sum(1 for x in filtered_hot if int(x.get("_cluster_size") or 1) > 1))
+        h3.metric("高热度(≥80)", sum(1 for x in filtered_hot if int(x.get("_hot_score") or 0) >= 80))
+        h4.metric("覆盖分类", len({str(x.get("_hot_category") or "") for x in filtered_hot if x.get("_hot_category")}))
+
+        if not filtered_hot:
+            st.warning("当前筛选条件下暂无热点新闻。")
+        else:
+            # 紧凑列表
+            st.markdown("#### 📋 热点小条目总览（按热度排序，点下方选择器看详情）")
+            compact = []
+            hot_map = {}
+            for idx, it in enumerate(filtered_hot[:80], 1):
+                uid = item_uid(it)
+                hot_map[uid] = it
+                title = str(it.get("title_zh") or it.get("title") or "无标题")
+                compact.append({
+                    "序号": idx,
+                    "热度": int(it.get("_hot_score") or 0),
+                    "分类": str(it.get("_hot_category") or ""),
+                    "标题": title[:55],
+                    "来源": str(it.get("source") or ""),
+                    "时间": str(it.get("published_at") or it.get("seendate") or "")[:16],
+                    "合并源": int(it.get("_cluster_size") or 1),
+                })
+            st.dataframe(pd.DataFrame(compact), use_container_width=True, hide_index=True)
+
+            # 点选一条看详情
+            st.markdown("#### 👇 点选一条热点，查看详情 / AI快速研判")
+            opt_ids = list(hot_map.keys())
+            def fmt_hot(uid):
+                it = hot_map.get(uid, {})
+                return f"[{int(it.get('_hot_score') or 0)}分] [{it.get('_hot_category','')}] {str(it.get('title_zh') or it.get('title') or '')[:60]} | {it.get('source','')}"
+
+            if st.session_state.get("hot_selected_id") not in opt_ids:
+                st.session_state["hot_selected_id"] = opt_ids[0]
+            sel_id = st.selectbox(
+                "选择热点条目",
+                options=opt_ids,
+                index=opt_ids.index(st.session_state["hot_selected_id"]) if st.session_state.get("hot_selected_id") in opt_ids else 0,
+                format_func=fmt_hot,
+                key="hot_selected_box",
+            )
+            st.session_state["hot_selected_id"] = sel_id
+            it = hot_map.get(sel_id, {})
+            uid = sel_id
+            ak = f"assess_{uid}"
+
+            with st.container(border=True):
+                title = str(it.get("title_zh") or it.get("title") or "无标题")
+                size = int(it.get("_cluster_size") or 1)
+                tag = f"（合并 {size} 源）" if size > 1 else ""
+                st.markdown(f"### 🔥 {title}{tag}")
+                raw_title = str(it.get("title") or "").strip()
+                if raw_title and raw_title != title:
+                    st.caption(f"原文：{raw_title}")
+                src = str(it.get("source") or "")
+                pub = str(it.get("published_at") or it.get("seendate") or "")[:16]
+                cat = str(it.get("_hot_category") or "")
+                score = int(it.get("_hot_score") or 0)
+                badges = (
+                    f'<span class="badge badge-hot">热度 {score}</span>'
+                    f'<span class="badge badge-mid">{html.escape(cat)}</span>'
+                    f'<span class="badge badge-low">来源：{html.escape(src)}</span>'
+                    f'<span class="badge badge-low">🕒 {html.escape(pub or "未知")}</span>'
+                )
+                st.markdown(badges, unsafe_allow_html=True)
+                if it.get("summary"):
+                    st.info(f"🤖 **摘要：** {it['summary']}")
+                srcs = it.get("_cluster_sources") or []
+                if size > 1 and srcs:
+                    st.markdown(f"<div class='hot-box'>🧩 <b>多源合并：</b>{html.escape('、'.join(srcs[:6]))}</div>", unsafe_allow_html=True)
+
+                c1, c2, c3 = st.columns([1.2, 1.2, 1])
+                url = str(it.get("url") or "")
+                with c1:
+                    if url:
+                        st.link_button("🔗 查看原文", url, width="stretch")
+                with c2:
+                    if st.button("🧠 AI快速研判", key=f"hot_ai_{uid}", width="stretch", type="primary") and consume_llm():
+                        with st.spinner("正在生成快速研判..."):
+                            try:
+                                txt, _ = core.fetch_article_content_with_cache(url, raw_title or title)
+                            except Exception:
+                                txt = ""
+                            st.session_state[ak] = run_smart_assessment(it, txt or it.get("summary", ""), force_mil=is_mil(it))
+                with c3:
+                    if not READONLY and st.button("📱 推送到微信", key=f"hot_push_{uid}", width="stretch"):
+                        res = direct_wecom_send(f"### 🔥 全球热点\n> **{title}**\n> {str(it.get('summary',''))[:160]}\n> 热度：{score}｜分类：{cat}｜来源：{src}\n[原文]({url})")
+                        st.success("已推送") if res == "success" else st.error(f"推送失败：{res}")
+
+                if ak in st.session_state:
+                    with st.container(border=True):
+                        st.markdown("### 🧠 AI快速研判")
+                        st.markdown(st.session_state[ak])
+                        render_conf(st.session_state[ak])
+                        if not READONLY and st.button("📌 存入判断台账", key=f"hot_ledger_{uid}", width="stretch"):
+                            try:
+                                ok = core.save_assessment_to_ledger(it, st.session_state[ak])
+                            except Exception:
+                                ok = False
+                            st.success("✅ 已存入台账" if ok else "❌ 保存失败")
+
+            # 今日全球热点速览
+            with st.container(border=True):
+                st.markdown("### 🌍 今日全球热点速览报告")
+                r1, r2 = st.columns([2, 1])
+                with r1:
+                    if st.button("🧠 生成今日全球热点速览", type="primary", width="stretch", key="btn_gen_hot_report") and consume_llm():
+                        with st.spinner("正在生成今日全球热点速览..."):
+                            st.session_state["hot_summary_report"] = generate_hot_summary_report(filtered_hot)
+                with r2:
+                    st.caption("基于当前筛选后的热点生成")
+                rep = st.session_state.get("hot_summary_report")
+                if rep:
+                    st.download_button(
+                        "📥 下载热点速览 Markdown",
+                        rep,
+                        f"global_hot_{datetime.now().strftime('%Y%m%d')}.md",
+                        width="stretch",
+                        key="dl_hot_report",
+                    )
+                    st.markdown(rep)
+
+# ================= 模块：情报大屏 =================
+elif module == "📊 情报大屏":
     with st.container(border=True):
         st.subheader("📈 全球情报分析大屏")
         try:
@@ -900,6 +1175,7 @@ if module == "📊 情报大屏":
             for d in details[:10]:
                 st.markdown(f"- **{d['equip_type']} | {d['model']}**（{d['location']}）：下一步 **{d['next_move']}**；目标：{d['target']}")
 
+# ================= 模块：全球情报分析 =================
 elif module == "📈 全球情报分析":
     st.subheader("📈 全球情报分析（全球对外政治信号与AI研判）")
     try:
@@ -985,6 +1261,7 @@ elif module == "📈 全球情报分析":
             st.markdown("### 📋 全部全球对外政治信号（总清单）")
             render_paged(signal_items, "global_signals", export_title="全球对外政治信号清单", dedup=True)
 
+# ================= 模块：装备与调动 =================
 elif module == "🛳️ 装备与调动":
     st.subheader("🛳️ 全球装备当前位置与调度研判")
     if st.button("🔄 立即抓取全球军事装备与调动最新情报", type="primary", width="stretch", key="btn_fetch_mil"):
@@ -1074,6 +1351,7 @@ elif module == "🛳️ 装备与调动":
     else:
         st.info("暂无装备调动情报。")
 
+# ================= 模块：日本全动态 =================
 elif module == "🇯🇵 日本全动态":
     st.subheader("🇯🇵 日本全动态（六大板块）")
     jp_db = [it for it in all_data if it.get("region_tag") == "日本" or it.get("topic_tag") == "日本动态"]
@@ -1107,6 +1385,7 @@ elif module == "🇯🇵 日本全动态":
     elif jp_db:
         render_paged(jp_db, "jp_db_all", export_title="日本库内动态")
 
+# ================= 模块：重点追踪 =================
 elif module == "🎯 重点追踪":
     st.subheader("🎯 重点人物与议题追踪")
     st.caption("军事装备调动见「🛳️ 装备与调动」；股票投研见「💹 全球股票投研」。")
@@ -1136,6 +1415,7 @@ elif module == "🎯 重点追踪":
             if tk in st.session_state:
                 render_paged(st.session_state[tk], tk, export_title=title)
 
+# ================= 模块：实时检索 =================
 elif module == "🌐 实时检索":
     st.subheader("🌐 实时检索")
     q = st.text_input("关键词", key="live_query")
@@ -1147,6 +1427,7 @@ elif module == "🌐 实时检索":
     if st.session_state.get("live_res"):
         render_paged(st.session_state["live_res"], "live", export_title="实时检索简报")
 
+# ================= 模块：AI 语义检索 =================
 elif module == "🛰️ AI 语义检索":
     st.subheader("🛰️ AI 混合检索")
     q = st.text_input("输入检索词", key="sem_query", placeholder="例如：航母位置、导弹部署、台海战机")
@@ -1161,6 +1442,7 @@ elif module == "🛰️ AI 语义检索":
     if st.session_state.get("sem_res"):
         render_paged(st.session_state["sem_res"], "sem", show_sim=True, export_title="语义检索简报")
 
+# ================= 模块：实体档案 =================
 elif module == "🏷️ 实体档案":
     st.subheader("🏷️ 实体档案")
     q = st.text_input("实体名称", key="entity_query")
@@ -1182,11 +1464,12 @@ elif module == "🏷️ 实体档案":
         else:
             st.warning("未找到相关情报。")
 
+# ================= 模块：AI 参谋 =================
 elif module == "💬 AI 参谋":
     st.subheader("💬 AI 情报参谋")
     if "messages" not in st.session_state:
         st.session_state.messages = []
-    quick = ["今日全球核心风险是什么？", "全球股票走势与投资建议？", "全球政治/外交信号有哪些？", "全球航母/导弹最新动向？"]
+    quick = ["今日全球核心风险是什么？", "全球热点新闻速览", "全球股票走势与投资建议？", "全球政治/外交信号有哪些？", "全球航母/导弹最新动向？"]
     for i, (qc, text) in enumerate(zip(st.columns(len(quick)), quick)):
         with qc:
             if st.button(text, key=f"quick_q_{i}", width="stretch"):
@@ -1208,6 +1491,7 @@ elif module == "💬 AI 参谋":
             st.markdown(answer)
         st.session_state.messages.append({"role": "assistant", "content": answer})
 
+# ================= 模块：全球股票投研 =================
 elif module == "💹 全球股票投研":
     st.subheader("💹 全球股票投研")
     stock_items = [
@@ -1274,7 +1558,7 @@ elif module == "💹 全球股票投研":
             st.markdown(advice)
             render_conf(advice)
 
-# ================= 判断台账：紧凑小条列表 + 点选查看具体分析 =================
+# ================= 模块：判断台账（紧凑小条 + 点选看具体分析） =================
 elif module == "📒 判断台账":
     st.subheader("📒 判断台账与回测")
     try:
@@ -1357,7 +1641,6 @@ elif module == "📒 判断台账":
             else:
                 st.info("当前筛选/搜索条件下没有台账记录。")
         else:
-            # 1) 紧凑列表：方便一眼找到每一小条
             st.markdown("#### 📋 台账小条目总览（点击下方选择器查看具体分析）")
             compact_list = []
             row_map = {}
@@ -1376,7 +1659,6 @@ elif module == "📒 判断台账":
                 })
             st.dataframe(pd.DataFrame(compact_list), use_container_width=True, hide_index=True)
 
-            # 2) 点选某一条 -> 下方看具体分析
             st.markdown("#### 👇 点选某一条，查看具体研判分析结果")
             options_ids = list(row_map.keys())
 
@@ -1385,7 +1667,6 @@ elif module == "📒 判断台账":
                 due_tag = "🔴[到期] " if is_row_due(r) else ""
                 return f"{due_tag}{str(r.get('title') or '无标题')[:60]} | {r.get('status') or '待验证'} | {r.get('confidence') or ''}"
 
-            # 默认选中第一条（到期置顶后第一条通常是到期项）
             if st.session_state.get("ledger_selected_id") not in options_ids:
                 st.session_state["ledger_selected_id"] = options_ids[0]
 
@@ -1467,6 +1748,7 @@ elif module == "📒 判断台账":
                             except Exception as e:
                                 st.error(f"延后失败：{e}")
 
+# ================= 模块：订阅管理 =================
 elif module == "📮 订阅管理":
     st.subheader("📮 订阅管理")
     if not READONLY:
@@ -1489,6 +1771,7 @@ elif module == "📮 订阅管理":
         with st.container(border=True):
             st.markdown(f"**{s.get('name')}** | 启用：{s.get('enabled')} | 关键词：{s.get('keywords')}")
 
+# ================= 模块：推送审计 =================
 elif module == "📈 推送审计":
     st.subheader("📈 推送与系统审计")
     c1, c2, c3, c4 = st.columns(4)
