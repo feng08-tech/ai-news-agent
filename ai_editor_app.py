@@ -1,5 +1,5 @@
 import os, re, math, time, html
-from datetime import datetime, timedelta
+from datetime import datetime
 import pandas as pd
 import streamlit as st
 
@@ -12,7 +12,6 @@ try:
 except Exception:
     pass
 
-# ================= 登录 =================
 if "logged_in" not in st.session_state: st.session_state.logged_in = False
 if "login_fails" not in st.session_state: st.session_state.login_fails = 0
 if "lock_until" not in st.session_state: st.session_state.lock_until = 0
@@ -48,7 +47,6 @@ if not st.session_state.logged_in:
                     st.error("❌ 密码错误。")
     st.stop()
 
-# ================= 重型模块 =================
 import requests
 import plotly.express as px
 import plotly.graph_objects as go
@@ -120,9 +118,7 @@ def safe_time(it):
         return None
 
 def item_uid(it):
-    raw = str(it.get("title", "")).strip()
-    url = str(it.get("url", "")).strip()
-    return safe_key(f"{raw}|{url}")
+    return safe_key(f"{str(it.get('title','')).strip()}|{str(it.get('url','')).strip()}")
 
 def direct_wecom_send(content):
     url = os.environ.get("WECOM_WEBHOOK", "").strip()
@@ -180,12 +176,7 @@ def is_mil(it):
     eq = str(it.get("mil_equip_type") or "").strip()
     has_valid = eq not in BAD_EQUIP and (eq in VALID_EQUIP or any(k in eq for k in ["航母","舰","潜艇","战机","导弹","军机","防空","雷达","部队"]))
     has_kw = bool(MIL_KW_RE.search(all_txt))
-    if it.get("topic_tag") == "军事装备与调动" and (has_valid or has_kw):
-        res = True
-    elif has_valid and has_kw:
-        res = True
-    else:
-        res = bool(MIL_KW_RE.search(title))
+    res = (it.get("topic_tag") == "军事装备与调动" and (has_valid or has_kw)) or (has_valid and has_kw) or bool(MIL_KW_RE.search(title))
     _MEM_CACHE[ck] = res
     return res
 
@@ -610,7 +601,7 @@ def run_global_stock_analysis(stock_items, technical_summary=""):
         return out
     return f"### 📈 全球股票专业投研报告（本地结构化兜底）\n\n## 1. 执行摘要与市场温度\n{technical_summary}\n\n## 2. 宏观与估值\n关注美联储路径、美债收益率、美元、通胀与盈利预期。\n\n## 3. 行业配置矩阵\n- AI算力/半导体：超配\n- 国防安全：标配偏超配\n- 能源资源：标配\n- 高股息防御：标配\n- 关税敏感出口链：低配\n\n## 4. 组合与风险预算\n稳健型35%-50%；均衡型55%-70%；进取型75%-85%。单一高波动板块不超25%。\n\n## 5. 风险提示与免责声明\n本文仅供研究参考，不构成买卖建议或收益承诺；市场有风险，投资需谨慎。"
 
-# ================= 全球热点新闻抓取与热度 =================
+# ================= 全球热点新闻 =================
 HOT_QUERIES = [
     ("冲突与安全", 'global conflict OR war OR military strike OR ceasefire OR NATO OR "United Nations"'),
     ("大国与外交", '"United States" OR China OR Russia OR EU OR summit OR sanctions OR tariff'),
@@ -658,7 +649,6 @@ def fetch_hot_news(force=False):
                 continue
     if not raw_items:
         return []
-    # 去重
     seen, uniq = set(), []
     for it in raw_items:
         u = item_uid(it)
@@ -666,7 +656,6 @@ def fetch_hot_news(force=False):
             continue
         seen.add(u)
         uniq.append(it)
-    # 事件聚类
     try:
         if event_dedup and len(uniq) > 1:
             uniq = event_dedup.dedup_for_push(uniq, 0.58, 72)
@@ -738,7 +727,6 @@ except Exception as e:
 
 sources_list = sorted({str(x.get("source", "")) for x in all_data if x.get("source")})[:30] if all_data else []
 
-# ================= 侧边栏 =================
 with st.sidebar:
     st.header("📊 系统监控")
     st.caption(f"库内：{len(all_data)} 条 | AI调用：{st.session_state.llm_calls}/{MAX_DAILY_LLM}")
@@ -772,7 +760,6 @@ with st.sidebar:
         st.session_state.login_time = 0
         st.rerun()
 
-# ================= 通用渲染 =================
 def render_conf(text):
     try:
         meta = core.parse_assessment_meta(str(text or ""))
@@ -938,10 +925,9 @@ def render_paged(items, prefix, show_sim=False, page_key=None, export_title="专
     for i, it in enumerate(filtered[start:start + page_size]):
         render_card(it, f"{prefix}_{start + i}", show_sim=show_sim, force_mil=force_mil)
 
-# ================= 顶部平铺导航 =================
 st.markdown(
     '<div class="hero-title">🌍 全球政军情报指挥中心</div>'
-    '<div class="hero-sub">全模块顶部平铺导航 · 全球热点新闻 · 全球情报分析 · 装备当前位置与调度 · 日本动态 · 重点追踪 · 检索与AI · 全球股票投研 · 管理审计</div>',
+    '<div class="hero-sub">全模块顶部平铺导航 · 全球热点新闻 · 全球情报分析 · 装备当前位置与调度 · 日本动态 · 重点追踪（北约/伊朗/俄乌） · 检索与AI · 全球股票投研 · 管理审计</div>',
     unsafe_allow_html=True,
 )
 
@@ -963,16 +949,14 @@ MODULES = [
 ]
 module = st.radio("模块导航", MODULES, horizontal=True, key="main_module", label_visibility="collapsed")
 
-# ================= 模块：全球热点新闻 =================
 if module == "🔥 全球热点新闻":
     st.subheader("🔥 全球热点新闻（每日最新 + 热度排序 + AI速览）")
     st.caption("自动聚合 7 类全球热点（冲突安全/大国博弈/台海南海/中东/俄乌/全球经济/AI科技），中英文来源合并、事件聚类去重并按热度排序。")
-
     c1, c2 = st.columns([1, 1])
     with c1:
         if st.button("🔄 立即刷新全球热点", type="primary", width="stretch", key="btn_refresh_hot"):
             with st.spinner("正在抓取全球热点并合并去重..."):
-                hot_items = fetch_hot_news(force=True)
+                fetch_hot_news(force=True)
     with c2:
         st.caption("缓存 10 分钟；点击刷新可强制重新抓取。")
 
@@ -980,7 +964,6 @@ if module == "🔥 全球热点新闻":
     if not hot_items:
         st.info("暂未抓取到全球热点新闻，请点击上方刷新。")
     else:
-        # 时间与分类筛选
         f1, f2, f3 = st.columns([1, 1, 1])
         with f1:
             hot_time = st.selectbox("时间范围", ["今日", "近3天", "近7天", "全部"], index=1, key="hot_time_filter")
@@ -1015,10 +998,8 @@ if module == "🔥 全球热点新闻":
         if not filtered_hot:
             st.warning("当前筛选条件下暂无热点新闻。")
         else:
-            # 紧凑列表
             st.markdown("#### 📋 热点小条目总览（按热度排序，点下方选择器看详情）")
-            compact = []
-            hot_map = {}
+            compact, hot_map = [], {}
             for idx, it in enumerate(filtered_hot[:80], 1):
                 uid = item_uid(it)
                 hot_map[uid] = it
@@ -1034,7 +1015,6 @@ if module == "🔥 全球热点新闻":
                 })
             st.dataframe(pd.DataFrame(compact), use_container_width=True, hide_index=True)
 
-            # 点选一条看详情
             st.markdown("#### 👇 点选一条热点，查看详情 / AI快速研判")
             opt_ids = list(hot_map.keys())
             def fmt_hot(uid):
@@ -1110,7 +1090,6 @@ if module == "🔥 全球热点新闻":
                                 ok = False
                             st.success("✅ 已存入台账" if ok else "❌ 保存失败")
 
-            # 今日全球热点速览
             with st.container(border=True):
                 st.markdown("### 🌍 今日全球热点速览报告")
                 r1, r2 = st.columns([2, 1])
@@ -1131,7 +1110,6 @@ if module == "🔥 全球热点新闻":
                     )
                     st.markdown(rep)
 
-# ================= 模块：情报大屏 =================
 elif module == "📊 情报大屏":
     with st.container(border=True):
         st.subheader("📈 全球情报分析大屏")
@@ -1175,7 +1153,6 @@ elif module == "📊 情报大屏":
             for d in details[:10]:
                 st.markdown(f"- **{d['equip_type']} | {d['model']}**（{d['location']}）：下一步 **{d['next_move']}**；目标：{d['target']}")
 
-# ================= 模块：全球情报分析 =================
 elif module == "📈 全球情报分析":
     st.subheader("📈 全球情报分析（全球对外政治信号与AI研判）")
     try:
@@ -1261,7 +1238,6 @@ elif module == "📈 全球情报分析":
             st.markdown("### 📋 全部全球对外政治信号（总清单）")
             render_paged(signal_items, "global_signals", export_title="全球对外政治信号清单", dedup=True)
 
-# ================= 模块：装备与调动 =================
 elif module == "🛳️ 装备与调动":
     st.subheader("🛳️ 全球装备当前位置与调度研判")
     if st.button("🔄 立即抓取全球军事装备与调动最新情报", type="primary", width="stretch", key="btn_fetch_mil"):
@@ -1351,7 +1327,6 @@ elif module == "🛳️ 装备与调动":
     else:
         st.info("暂无装备调动情报。")
 
-# ================= 模块：日本全动态 =================
 elif module == "🇯🇵 日本全动态":
     st.subheader("🇯🇵 日本全动态（六大板块）")
     jp_db = [it for it in all_data if it.get("region_tag") == "日本" or it.get("topic_tag") == "日本动态"]
@@ -1385,13 +1360,15 @@ elif module == "🇯🇵 日本全动态":
     elif jp_db:
         render_paged(jp_db, "jp_db_all", export_title="日本库内动态")
 
-# ================= 模块：重点追踪 =================
 elif module == "🎯 重点追踪":
     st.subheader("🎯 重点人物与议题追踪")
-    st.caption("军事装备调动见「🛳️ 装备与调动」；股票投研见「💹 全球股票投研」。")
+    st.caption("包含美国、俄罗斯、北约、伊朗、俄乌、欧盟、AI、国内政策与国防等专题；装备调动见「🛳️ 装备与调动」，股票见「💹 全球股票投研」。")
     targets = [
         ("🇺🇸 美国总统/白宫", '"US President" OR "Donald Trump" OR "White House"', False),
         ("🇷🇺 普京/俄罗斯", '"Vladimir Putin" OR Kremlin', False),
+        ("🛡️ 北约动态", '"NATO" OR "North Atlantic Treaty" OR "NATO summit" OR Stoltenberg OR Rutte OR NATO', False),
+        ("🇮🇷 伊朗动态", 'Iran OR Tehran OR Khamenei OR IRGC OR "Iran nuclear" OR "Iran sanctions" OR 伊朗', False),
+        ("🇺🇦 俄乌动态", 'Ukraine OR Russia OR Zelensky OR Putin OR "Russia-Ukraine" OR Donbas OR Crimea OR "Ukraine aid" OR 俄乌', False),
         ("🇺🇸 黄仁勋/Nvidia", '"Jensen Huang" OR "Nvidia CEO"', False),
         ("🚀 马斯克/SpaceX", '"Elon Musk" OR Tesla OR SpaceX', False),
         ("🇪🇺 欧盟动态", '(EU OR "European Union") AND (policy OR summit OR regulation)', False),
@@ -1415,7 +1392,6 @@ elif module == "🎯 重点追踪":
             if tk in st.session_state:
                 render_paged(st.session_state[tk], tk, export_title=title)
 
-# ================= 模块：实时检索 =================
 elif module == "🌐 实时检索":
     st.subheader("🌐 实时检索")
     q = st.text_input("关键词", key="live_query")
@@ -1427,7 +1403,6 @@ elif module == "🌐 实时检索":
     if st.session_state.get("live_res"):
         render_paged(st.session_state["live_res"], "live", export_title="实时检索简报")
 
-# ================= 模块：AI 语义检索 =================
 elif module == "🛰️ AI 语义检索":
     st.subheader("🛰️ AI 混合检索")
     q = st.text_input("输入检索词", key="sem_query", placeholder="例如：航母位置、导弹部署、台海战机")
@@ -1442,7 +1417,6 @@ elif module == "🛰️ AI 语义检索":
     if st.session_state.get("sem_res"):
         render_paged(st.session_state["sem_res"], "sem", show_sim=True, export_title="语义检索简报")
 
-# ================= 模块：实体档案 =================
 elif module == "🏷️ 实体档案":
     st.subheader("🏷️ 实体档案")
     q = st.text_input("实体名称", key="entity_query")
@@ -1464,12 +1438,11 @@ elif module == "🏷️ 实体档案":
         else:
             st.warning("未找到相关情报。")
 
-# ================= 模块：AI 参谋 =================
 elif module == "💬 AI 参谋":
     st.subheader("💬 AI 情报参谋")
     if "messages" not in st.session_state:
         st.session_state.messages = []
-    quick = ["今日全球核心风险是什么？", "全球热点新闻速览", "全球股票走势与投资建议？", "全球政治/外交信号有哪些？", "全球航母/导弹最新动向？"]
+    quick = ["今日全球核心风险是什么？", "全球热点新闻速览", "北约最新动态是什么？", "伊朗最新动态是什么？", "俄乌战局最新进展？"]
     for i, (qc, text) in enumerate(zip(st.columns(len(quick)), quick)):
         with qc:
             if st.button(text, key=f"quick_q_{i}", width="stretch"):
@@ -1491,7 +1464,6 @@ elif module == "💬 AI 参谋":
             st.markdown(answer)
         st.session_state.messages.append({"role": "assistant", "content": answer})
 
-# ================= 模块：全球股票投研 =================
 elif module == "💹 全球股票投研":
     st.subheader("💹 全球股票投研")
     stock_items = [
@@ -1558,7 +1530,6 @@ elif module == "💹 全球股票投研":
             st.markdown(advice)
             render_conf(advice)
 
-# ================= 模块：判断台账（紧凑小条 + 点选看具体分析） =================
 elif module == "📒 判断台账":
     st.subheader("📒 判断台账与回测")
     try:
@@ -1642,8 +1613,7 @@ elif module == "📒 判断台账":
                 st.info("当前筛选/搜索条件下没有台账记录。")
         else:
             st.markdown("#### 📋 台账小条目总览（点击下方选择器查看具体分析）")
-            compact_list = []
-            row_map = {}
+            compact_list, row_map = [], {}
             for idx, r in enumerate(filtered_rows[:80], 1):
                 lid = str(r.get("id") or f"idx{idx}")
                 due_flag = is_row_due(r)
@@ -1748,7 +1718,6 @@ elif module == "📒 判断台账":
                             except Exception as e:
                                 st.error(f"延后失败：{e}")
 
-# ================= 模块：订阅管理 =================
 elif module == "📮 订阅管理":
     st.subheader("📮 订阅管理")
     if not READONLY:
@@ -1771,7 +1740,6 @@ elif module == "📮 订阅管理":
         with st.container(border=True):
             st.markdown(f"**{s.get('name')}** | 启用：{s.get('enabled')} | 关键词：{s.get('keywords')}")
 
-# ================= 模块：推送审计 =================
 elif module == "📈 推送审计":
     st.subheader("📈 推送与系统审计")
     c1, c2, c3, c4 = st.columns(4)
