@@ -109,6 +109,10 @@ def safe_time(it):
 def item_uid(it):
     return safe_key(f"{str(it.get('title','')).strip()}|{str(it.get('url','')).strip()}")
 
+def short_label(s, n=10):
+    s = str(s or "").strip()
+    return s if len(s) <= n else s[:n - 1] + "…"
+
 def direct_wecom_send(content):
     url = os.environ.get("WECOM_WEBHOOK", "").strip()
     if not url:
@@ -125,7 +129,7 @@ def direct_wecom_send(content):
     except Exception as e:
         return f"请求异常: {e}"
 
-# ================= 装备识别与坐标 =================
+# ================= 装备识别 =================
 MIL_KW_RE = re.compile(
     r"航母|舰艇|军舰|驱逐舰|护卫舰|巡洋舰|潜艇|核潜艇|战机|战斗机|轰炸机|军机|导弹|弹道导弹|巡航导弹|高超音速|"
     r"防空系统|反导|军演|军事部署|军事调动|兵力调动|航母战斗群|打击群|军港|军用机场|战备警巡|联合演训|实弹射击|"
@@ -136,14 +140,14 @@ MIL_KW_RE = re.compile(
 NON_MIL_RE = re.compile(r"统计局|党组书记|局长|任免|任命|人事调整|职务交接|地方经济|市长|省长|县委书记|市委书记|发改委|财政局|教育厅|卫健委|法院|检察院|政协|人大|选举|就职|辞职|免职|厅局级|地方厅局", re.I)
 BIZ_NOISE_RE = re.compile(r"特斯拉|Tesla|合并传闻|财报|营收|净利润|股价|A股|基金净值|楼市|房价|娱乐|体育|明星|综艺|电影票房", re.I)
 BAD_EQUIP = {"", "其他", "无", "未知", "综合", "其他装备", "N/A", "null", "None"}
-VALID_EQUIP = {"航母","舰艇","驱逐舰","护卫舰","巡洋舰","潜艇","核潜艇","战机","战斗机","轰炸机","军机","导弹","弹道导弹","巡航导弹","高超音速导弹","防空系统","雷达","部队/调动","兵力调动","舰队","航母战斗群","两栖攻击舰","舰载机"}
+VALID_EQUIP = {"航母", "舰艇", "驱逐舰", "护卫舰", "巡洋舰", "潜艇", "核潜艇", "战机", "战斗机", "轰炸机", "军机", "导弹", "弹道导弹", "巡航导弹", "高超音速导弹", "防空系统", "雷达", "部队/调动", "兵力调动", "舰队", "航母战斗群", "两栖攻击舰", "舰载机"}
 
 def detect_equip(it):
     eq = str(it.get("mil_equip_type") or "").strip()
     if eq and eq not in BAD_EQUIP:
         return eq
     txt = f"{it.get('title','')} {it.get('title_zh','')} {it.get('summary','')}"
-    for k in ["航母","核潜艇","潜艇","驱逐舰","护卫舰","舰艇","战机","轰炸机","导弹","军演","调动"]:
+    for k in ["航母", "核潜艇", "潜艇", "驱逐舰", "护卫舰", "舰艇", "战机", "轰炸机", "导弹", "军演", "调动"]:
         if k in txt:
             return k
     return "装备调动"
@@ -163,17 +167,17 @@ def is_mil(it):
         _MEM_CACHE[ck] = False
         return False
     eq = str(it.get("mil_equip_type") or "").strip()
-    has_valid = eq not in BAD_EQUIP and (eq in VALID_EQUIP or any(k in eq for k in ["航母","舰","潜艇","战机","导弹","军机","防空","雷达","部队"]))
+    has_valid = eq not in BAD_EQUIP and (eq in VALID_EQUIP or any(k in eq for k in ["航母", "舰", "潜艇", "战机", "导弹", "军机", "防空", "雷达", "部队"]))
     has_kw = bool(MIL_KW_RE.search(all_txt))
     res = (it.get("topic_tag") == "军事装备与调动" and (has_valid or has_kw)) or (has_valid and has_kw) or bool(MIL_KW_RE.search(title))
     _MEM_CACHE[ck] = res
     return res
 
 MODEL_ITEMS = [
-    (r"福特号|CVN[-\s]?78", "福特号 (CVN-78)"), (r"尼米兹号|CVN[-\s]?68", "尼米兹号 (CVN-68)"),
-    (r"里根号|CVN[-\s]?76", "里根号 (CVN-76)"), (r"罗斯福号|CVN[-\s]?71", "罗斯福号 (CVN-71)"),
-    (r"林肯号|CVN[-\s]?72", "林肯号 (CVN-72)"), (r"华盛顿号|CVN[-\s]?73", "华盛顿号 (CVN-73)"),
-    (r"卡尔[·.]?文森号|CVN[-\s]?70", "卡尔·文森号 (CVN-70)"), (r"山东舰|山东号", "山东舰"),
+    (r"福特号|CVN[-\s]?78", "福特号 CVN-78"), (r"尼米兹号|CVN[-\s]?68", "尼米兹号 CVN-68"),
+    (r"里根号|CVN[-\s]?76", "里根号 CVN-76"), (r"罗斯福号|CVN[-\s]?71", "罗斯福号 CVN-71"),
+    (r"林肯号|CVN[-\s]?72", "林肯号 CVN-72"), (r"华盛顿号|CVN[-\s]?73", "华盛顿号 CVN-73"),
+    (r"卡尔[·.]?文森号|CVN[-\s]?70", "卡尔·文森号 CVN-70"), (r"山东舰|山东号", "山东舰"),
     (r"辽宁舰|辽宁号", "辽宁舰"), (r"福建舰|福建号", "福建舰"), (r"出云号|出云", "出云号"),
     (r"加贺号|加贺", "加贺号"), (r"伊丽莎白女王", "伊丽莎白女王号"), (r"威尔士亲王", "威尔士亲王号"),
     (r"戴高乐", "戴高乐号"), (r"阿利[·.]?伯克|伯克级|DDG[-\s]?\d+", "阿利·伯克级"),
@@ -200,37 +204,77 @@ MODEL_ITEMS = [
 ]
 MODEL_PATTERNS = [(re.compile(p, re.I), l) for p, l in MODEL_ITEMS]
 
-# 仅保留海域/港口/基地/城市，不把纯国家名当作陆地中心定位
 LOCATION_COORDS = {
-    "南海":(14.5,114.0),"东海":(28.5,125.0),"台海":(24.5,119.5),"台湾海峡":(24.5,119.5),"西太平洋":(18.0,135.0),
-    "菲律宾海":(20.0,130.0),"日本海":(40.0,135.0),"宫古海峡":(24.8,125.5),"对马海峡":(34.5,129.5),"黄海":(35.5,123.5),
-    "波斯湾":(26.5,52.0),"霍尔木兹海峡":(26.6,56.5),"红海":(20.0,38.5),"亚丁湾":(12.0,47.0),"地中海":(35.0,18.0),
-    "黑海":(43.0,34.0),"波罗的海":(57.0,19.0),"关岛":(13.45,144.79),"横须贺":(35.29,139.67),
-    "佐世保":(33.16,129.72),"冲绳":(26.33,127.80),"嘉手纳":(26.35,127.77),"岩国":(34.14,132.24),"珍珠港":(21.35,-157.95),
-    "夏威夷":(21.3,-157.8),"圣迭戈":(32.68,-117.18),"诺福克":(36.95,-76.30),"釜山":(35.10,129.04),
-    "新加坡":(1.26,103.84),"迪戈加西亚":(-7.32,72.42),"海参崴":(43.1,131.9),"摩尔曼斯克":(68.97,33.08),
-    "塞瓦斯托波尔":(44.6,33.5),"台湾":(23.7,121.0),
+    "南中国海": (14.5, 114.0), "南海": (14.5, 114.0), "东海": (28.5, 125.0), "台湾海峡": (24.5, 119.5), "台海": (24.5, 119.5),
+    "巴士海峡": (21.5, 121.0), "宫古海峡": (24.8, 125.5), "对马海峡": (34.5, 129.5), "大隅海峡": (30.9, 130.8),
+    "津轻海峡": (41.5, 140.5), "宗谷海峡": (45.7, 142.0), "日本海": (40.0, 135.0), "菲律宾海": (20.0, 130.0),
+    "西太平洋": (18.0, 135.0), "中太平洋": (15.0, 170.0), "东太平洋": (10.0, -140.0), "黄海": (35.5, 123.5),
+    "渤海": (38.5, 119.5), "鄂霍次克海": (53.0, 150.0), "珊瑚海": (-18.0, 155.0), "马六甲海峡": (2.5, 101.0),
+    "巽他海峡": (-6.0, 105.5), "龙目海峡": (-8.5, 116.0), "望加锡海峡": (-0.5, 119.0),
+    "波斯湾": (26.5, 52.0), "霍尔木兹海峡": (26.6, 56.5), "阿曼湾": (24.0, 58.0), "红海": (20.0, 38.5),
+    "曼德海峡": (12.6, 43.4), "亚丁湾": (12.0, 47.0), "阿拉伯海": (15.0, 65.0), "苏伊士运河": (30.5, 32.3),
+    "地中海": (35.0, 18.0), "黑海": (43.0, 34.0), "刻赤海峡": (45.3, 36.5), "博斯普鲁斯海峡": (41.1, 29.0),
+    "波罗的海": (57.0, 19.0), "厄勒海峡": (55.5, 12.7), "北海": (56.0, 3.0), "巴伦支海": (73.0, 38.0),
+    "英吉利海峡": (50.5, 0.5), "直布罗陀海峡": (35.9, -5.6), "巴拿马运河": (9.0, -79.5),
+    "白令海峡": (65.8, -169.0), "莫桑比克海峡": (-18.0, 41.0),
+    "关岛": (13.45, 144.79), "阿普拉港": (13.44, 144.65), "安德森空军基地": (13.58, 144.93),
+    "横须贺": (35.29, 139.67), "佐世保": (33.16, 129.72), "冲绳": (26.33, 127.80), "嘉手纳": (26.35, 127.77),
+    "普天间": (26.27, 127.75), "岩国": (34.14, 132.24), "吴港": (34.23, 132.56), "舞鹤": (35.48, 135.38),
+    "珍珠港": (21.35, -157.95), "夏威夷": (21.3, -157.8), "圣迭戈": (32.68, -117.18),
+    "诺福克": (36.95, -76.30), "布雷默顿": (47.56, -122.63), "纽波特纽斯": (37.00, -76.45),
+    "釜山": (35.10, 129.04), "镇海": (35.07, 128.78), "新加坡": (1.26, 103.84), "樟宜": (1.35, 104.0),
+    "迪戈加西亚": (-7.32, 72.42), "苏比克湾": (14.79, 120.28), "金兰湾": (11.9, 109.2), "岘港": (16.05, 108.2),
+    "海参崴": (43.1, 131.9), "符拉迪沃斯托克": (43.1, 131.9), "摩尔曼斯克": (68.97, 33.08),
+    "塞瓦斯托波尔": (44.6, 33.5), "新罗西斯克": (44.72, 37.78), "塔尔图斯": (34.9, 35.9),
+    "乌代德": (25.11, 51.31), "巴林": (26.2, 50.58), "达夫拉": (24.25, 54.55), "天宁岛": (15.0, 145.6),
 }
 SORTED_LOC = sorted(LOCATION_COORDS.keys(), key=len, reverse=True)
 
 CHOKEPOINTS = [
-    ("台湾海峡", 24.5, 119.5), ("巴士海峡", 21.5, 121.0), ("宫古海峡", 24.8, 125.5),
-    ("对马海峡", 34.5, 129.5), ("大隅海峡", 30.9, 130.8), ("津轻海峡", 41.5, 140.5),
-    ("宗谷海峡", 45.7, 142.0), ("马六甲海峡", 2.5, 101.0), ("巽他海峡", -6.0, 105.5),
-    ("龙目海峡", -8.5, 116.0), ("望加锡海峡", -0.5, 119.0), ("霍尔木兹海峡", 26.6, 56.5),
-    ("曼德海峡", 12.6, 43.4), ("苏伊士运河", 30.5, 32.3), ("直布罗陀海峡", 35.9, -5.6),
-    ("英吉利海峡", 50.5, 0.5), ("博斯普鲁斯海峡", 41.1, 29.0), ("刻赤海峡", 45.3, 36.5),
-    ("厄勒海峡", 55.5, 12.7), ("巴拿马运河", 9.0, -79.5), ("白令海峡", 65.8, -169.0),
-    ("莫桑比克海峡", -18.0, 41.0),
+    ("台湾海峡", 24.5, 119.5, "bottom left"), ("巴士海峡", 21.5, 121.0, "bottom right"),
+    ("宫古海峡", 24.8, 125.5, "top right"), ("对马海峡", 34.5, 129.5, "top left"),
+    ("大隅海峡", 30.9, 130.8, "bottom right"), ("津轻海峡", 41.5, 140.5, "top right"),
+    ("宗谷海峡", 45.7, 142.0, "top right"), ("马六甲海峡", 2.5, 101.0, "bottom center"),
+    ("巽他海峡", -6.0, 105.5, "bottom center"), ("龙目海峡", -8.5, 116.0, "bottom right"),
+    ("望加锡海峡", -0.5, 119.0, "top right"), ("霍尔木兹海峡", 26.6, 56.5, "top right"),
+    ("曼德海峡", 12.6, 43.4, "bottom left"), ("苏伊士运河", 30.5, 32.3, "top left"),
+    ("直布罗陀海峡", 35.9, -5.6, "top left"), ("英吉利海峡", 50.5, 0.5, "top left"),
+    ("博斯普鲁斯海峡", 41.1, 29.0, "top left"), ("刻赤海峡", 45.3, 36.5, "top right"),
+    ("厄勒海峡", 55.5, 12.7, "top right"), ("巴拿马运河", 9.0, -79.5, "bottom right"),
+    ("白令海峡", 65.8, -169.0, "top center"), ("莫桑比克海峡", -18.0, 41.0, "bottom center"),
 ]
 
+BASES = [
+    ("横须贺", 35.29, 139.67, "top right"), ("佐世保", 33.16, 129.72, "bottom left"),
+    ("岩国", 34.14, 132.24, "top left"), ("冲绳/嘉手纳", 26.33, 127.80, "bottom right"),
+    ("关岛", 13.45, 144.79, "bottom right"), ("珍珠港", 21.35, -157.95, "top left"),
+    ("圣迭戈", 32.68, -117.18, "bottom left"), ("诺福克", 36.95, -76.30, "top right"),
+    ("布雷默顿", 47.56, -122.63, "top right"), ("釜山", 35.10, 129.04, "bottom center"),
+    ("新加坡/樟宜", 1.35, 104.0, "bottom center"), ("迪戈加西亚", -7.32, 72.42, "bottom center"),
+    ("苏比克湾", 14.79, 120.28, "top right"), ("金兰湾", 11.9, 109.2, "bottom left"),
+    ("海参崴", 43.1, 131.9, "top right"), ("摩尔曼斯克", 68.97, 33.08, "top center"),
+    ("塞瓦斯托波尔", 44.6, 33.5, "bottom left"), ("塔尔图斯", 34.9, 35.9, "bottom right"),
+]
+
+SEA_LANES = [
+    [(2.5, 101.0), (10.0, 110.0), (18.0, 115.0), (21.5, 121.0), (26.0, 128.0)],
+    [(10.0, 75.0), (2.5, 101.0), (14.5, 114.0), (21.5, 121.0)],
+    [(26.5, 52.0), (26.6, 56.5), (12.6, 43.4), (12.0, 47.0)],
+    [(12.6, 43.4), (20.0, 38.5), (30.5, 32.3), (35.0, 18.0)],
+    [(43.0, 34.0), (41.1, 29.0), (36.0, 20.0)],
+    [(18.0, 135.0), (24.8, 125.5), (28.5, 125.0), (35.3, 139.7)],
+]
+FIRST_ISLAND_CHAIN = [(31.0, 131.0), (28.0, 129.0), (26.33, 127.80), (24.5, 122.0), (21.5, 121.0), (18.0, 120.5), (13.0, 121.5)]
+
 REGION_VIEWS = {
-    "自动聚焦": None,
-    "西太平洋/台海/南海": {"lat": [5, 40], "lon": [105, 150]},
-    "中东/红海/波斯湾": {"lat": [10, 40], "lon": [30, 75]},
-    "欧洲/俄乌/黑海": {"lat": [35, 65], "lon": [-10, 50]},
-    "全球": {"lat": [-55, 78], "lon": [-175, 180]},
+    "全球海域总览": {"proj": "natural earth", "lat": [-55, 78], "lon": [-175, 180]},
+    "第一岛链与西太": {"proj": "mercator", "lat": [2, 48], "lon": [100, 160]},
+    "台海/南海/东海": {"proj": "mercator", "lat": [5, 35], "lon": [105, 135]},
+    "中东/红海/波斯湾": {"proj": "mercator", "lat": [8, 42], "lon": [28, 78]},
+    "俄乌/黑海/波罗的海": {"proj": "mercator", "lat": [32, 68], "lon": [-15, 55]},
+    "全球咽喉要道": {"proj": "natural earth", "lat": [-55, 78], "lon": [-175, 180]},
 }
+ALL_TYPES = ["航母", "驱逐舰", "舰艇", "潜艇", "战机", "导弹", "部队调动", "装备调动"]
 
 def refine_equip(it, txt):
     if re.search(r"航母|carrier|福特号|尼米兹|里根号|山东舰|辽宁舰|福建舰|出云|加贺", txt, re.I): return "航母"
@@ -252,16 +296,22 @@ def resolve_loc(raw, txt):
         return raw, *LOCATION_COORDS[raw]
     return (raw or "位置待研判", None, None)
 
-def extract_model(it, equip_type):
+def extract_model(it, eq):
     txt = f"{it.get('title','')} {it.get('title_zh','')} {it.get('summary','')}"
     for pat, label in MODEL_PATTERNS:
         if pat.search(txt):
             return label
-    m = re.search(r"([\u4e00-\u9fa5A-Za-z0-9·\-]{2,12}(?:号|级|型))", str(it.get("title_zh") or it.get("title") or ""))
+    m = re.search(r"\b(CVN|DDG|SSN|SSBN|LHD|LHA|FFG|CG|CV)[-\s]?\d{1,4}\b", txt, re.I)
     if m:
-        return m.group(1).strip()
-    # 不再返回整段新闻标题，避免地图文字重叠
-    return f"{equip_type}（型号待研判）"
+        return f"{m.group(1).upper()}-{m.group(2)}"
+    m = re.search(r"([\u4e00-\u9fa5]{2,8}(?:号|舰|编队))", str(it.get("title_zh") or it.get("title") or ""))
+    if m:
+        return m.group(1)
+    t = re.sub(r"[-_—|｜].*$", "", str(it.get("title_zh") or it.get("title") or "").strip())
+    t = re.sub(r"[【】\[\]（）()：:，,。！!？?\s]+", " ", t).strip()
+    if t and len(t) > 2:
+        return short_label(t, 12)
+    return eq
 
 def extract_mil(it):
     ck = "mild|" + item_uid(it)
@@ -299,8 +349,13 @@ def predict_next_coord(lat, lon, next_move_text):
 def aggregate_vessels(details):
     groups = {}
     for d in details:
-        model = str(d.get("model") or "未知装备")
-        key = f"{d.get('equip_type','')}|{model}"
+        model = str(d.get("model") or "未识别")
+        generic = model in {"装备调动", "部队调动", "航母", "驱逐舰", "舰艇", "潜艇", "战机", "导弹"} or "待研判" in model
+        key = f"{d.get('equip_type')}|{model}"
+        if generic:
+            lat_k = round(float(d["lat"]), 1) if d.get("lat") is not None else "NA"
+            lon_k = round(float(d["lon"]), 1) if d.get("lon") is not None else "NA"
+            key += f"|{lat_k}|{lon_k}"
         groups.setdefault(key, []).append(d)
     vessels = []
     for key, items in groups.items():
@@ -325,180 +380,241 @@ def aggregate_vessels(details):
 
 def render_mil_map_panel(details, key_prefix="mil"):
     vessels = aggregate_vessels(details)
-    vessels = [v for v in vessels if v.get("lat") is not None and v.get("lon") is not None]
+    located = [v for v in vessels if v.get("lat") is not None and v.get("lon") is not None]
+    unlocated = [v for v in vessels if v.get("lat") is None or v.get("lon") is None]
 
-    st.markdown("#### 🗺️ 重点船只/装备当前位置、历史轨迹与下一步预测")
-    if not vessels:
-        st.info("暂无可定位的重点船只/装备坐标（无具体海域/港口/基地位置的条目不再画在陆地中心）。")
-        return []
-
-    c1, c2, c3, c4 = st.columns([2, 1.2, 1.2, 1])
-    with c1:
-        type_options = ["航母", "驱逐舰", "舰艇", "潜艇", "战机", "导弹", "部队调动", "装备调动"]
-        selected_types = st.multiselect("图层筛选（装备类型）", type_options, default=["航母", "驱逐舰", "舰艇", "潜艇", "战机", "导弹"], key=f"{key_prefix}_types")
-    with c2:
-        region_choice = st.selectbox("区域聚焦", list(REGION_VIEWS.keys()), index=0, key=f"{key_prefix}_region")
-    with c3:
-        label_mode = st.selectbox("标注模式", ["只标注重点舰船", "全部标注", "不标注文字"], index=0, key=f"{key_prefix}_label")
-    with c4:
-        show_choke = st.checkbox("标注海峡/水道", value=True, key=f"{key_prefix}_choke")
-
-    filtered_vessels = [v for v in vessels if not selected_types or v.get("equip_type") in selected_types]
-    if not filtered_vessels:
-        st.info("当前类型筛选下暂无可定位装备。")
+    st.markdown("#### 🗺️ 专业地理信息态势图：重点船只位置 / 海上通道 / 海峡水道 / 海军基地 / 轨迹与预测")
+    if not located:
+        st.info("暂无可定位装备（仅纯国家名如“美国/中国/俄罗斯”不会落到陆地中心）。请查看下方未定位清单或抓取带具体海域/基地的新闻。")
+        if unlocated:
+            st.dataframe(pd.DataFrame([{"装备": v.get("model"), "类型": v.get("equip_type"), "原位置文本": v.get("location"), "下一步预测": v.get("next_move")} for v in unlocated[:30]]), use_container_width=True, hide_index=True)
         return vessels
 
-    # 避免同坐标文字重叠：轻量错开
+    # 1) 控制区
+    c1, c2, c3, c4 = st.columns([1.7, 2.0, 1.3, 1.1])
+    with c1:
+        view_name = st.selectbox("地理视图", list(REGION_VIEWS.keys()), index=0, key=f"{key_prefix}_view")
+    with c2:
+        selected_types = st.multiselect("装备图层", ALL_TYPES, default=["航母", "驱逐舰", "舰艇", "潜艇", "战机", "导弹"], key=f"{key_prefix}_types")
+    with c3:
+        label_mode = st.selectbox("标注模式", ["仅重点装备短标", "全部装备短标", "仅悬停显示"], index=0, key=f"{key_prefix}_labels")
+    with c4:
+        show_geo = st.checkbox("关键地理标注", value=True, key=f"{key_prefix}_geo")
+
+    c5, c6, c7 = st.columns([1, 1, 1])
+    with c5:
+        show_lanes = st.checkbox("主要海上通道", value=True, key=f"{key_prefix}_lanes")
+    with c6:
+        show_chain = st.checkbox("第一岛链", value=(view_name == "第一岛链与西太"), key=f"{key_prefix}_chain")
+    with c7:
+        show_bases = st.checkbox("主要海军基地", value=True, key=f"{key_prefix}_bases")
+
+    filtered = [v for v in located if not selected_types or v.get("equip_type") in selected_types]
+    if not filtered:
+        st.info("当前图层筛选下暂无可定位装备。")
+        return vessels
+
+    # 2) 选择重点船只（用于高亮）
+    vmap = {}
+    for v in filtered:
+        disp = f"{v.get('equip_type')} | {v.get('model')} | {v.get('location')}"
+        vmap[disp] = v
+    sel_label = st.selectbox("🎯 定位/高亮重点船只或装备", ["（不单独高亮）"] + list(vmap.keys()), index=0, key=f"{key_prefix}_focus")
+    focus_v = vmap.get(sel_label)
+
+    # 3) 重叠避让
     seen_coord = {}
-    disp = []
-    for v in filtered_vessels:
-        lat = float(v["lat"])
-        lon = float(v["lon"])
+    disp_v = []
+    textpos_cycle = ["top center", "bottom center", "top right", "bottom left", "top left", "bottom right"]
+    for idx, v in enumerate(filtered):
+        lat, lon = float(v["lat"]), float(v["lon"])
         base = (round(lat, 1), round(lon, 1))
         cnt = seen_coord.get(base, 0)
         seen_coord[base] = cnt + 1
         dlat, dlon = 0.0, 0.0
         if cnt > 0:
-            ang = cnt * 1.1
-            dlat = math.sin(ang) * 0.55
-            dlon = math.cos(ang) * 0.55
+            ang = cnt * 1.2
+            dlat = math.sin(ang) * 0.45
+            dlon = math.cos(ang) * 0.45
         vv = dict(v)
         vv["disp_lat"] = lat + dlat
         vv["disp_lon"] = lon + dlon
-        disp.append(vv)
+        vv["textpos"] = textpos_cycle[idx % len(textpos_cycle)]
+        disp_v.append(vv)
 
-    type_colors = {
-        "航母": "#ef4444", "驱逐舰": "#38bdf8", "舰艇": "#60a5fa", "潜艇": "#a855f7",
-        "战机": "#f59e0b", "导弹": "#ec4899", "部队调动": "#10b981", "装备调动": "#94a3b8",
-    }
+    type_colors = {"航母": "#ef4444", "驱逐舰": "#38bdf8", "舰艇": "#60a5fa", "潜艇": "#a855f7", "战机": "#f59e0b", "导弹": "#ec4899", "部队调动": "#10b981", "装备调动": "#94a3b8"}
     type_sizes = {"航母": 20, "驱逐舰": 15, "舰艇": 12, "潜艇": 16, "战机": 12, "导弹": 12, "部队调动": 11, "装备调动": 10}
     key_types = {"航母", "驱逐舰", "潜艇"}
 
     fig = go.Figure()
 
+    # 主要海上通道
+    if show_lanes:
+        for lane in SEA_LANES:
+            fig.add_trace(go.Scattergeo(
+                lon=[p[1] for p in lane], lat=[p[0] for p in lane], mode="lines",
+                line=dict(width=1.1, dash="dot", color="#38bdf8"), opacity=0.28,
+                name="主要海上通道" if lane is SEA_LANES[0] else None, showlegend=(lane is SEA_LANES[0]), hoverinfo="skip",
+            ))
+
+    # 第一岛链
+    if show_chain:
+        fig.add_trace(go.Scattergeo(
+            lon=[p[1] for p in FIRST_ISLAND_CHAIN], lat=[p[0] for p in FIRST_ISLAND_CHAIN],
+            mode="lines", line=dict(width=1.8, dash="dash", color="#f87171"), opacity=0.65,
+            name="第一岛链", hovertext="第一岛链", hoverinfo="text",
+        ))
+
     # 历史轨迹
-    for v in disp:
+    for v in disp_v:
         hist = v.get("history") or []
         if len(hist) >= 2:
             fig.add_trace(go.Scattergeo(
                 lon=[h.get("lon") for h in hist], lat=[h.get("lat") for h in hist],
-                mode="lines", line=dict(width=1.3, color=type_colors.get(v.get("equip_type"), "#94a3b8")),
-                opacity=0.4, showlegend=False, hoverinfo="skip",
+                mode="lines", line=dict(width=1.4, color=type_colors.get(v.get("equip_type"), "#94a3b8")),
+                opacity=0.42, showlegend=False, hoverinfo="skip",
             ))
+
+    # 预测去向虚线
+    pred_added = False
+    for v in disp_v:
         nlat, nlon = predict_next_coord(v["lat"], v["lon"], str(v.get("next_move") or ""))
         if nlat is not None and nlon is not None:
             fig.add_trace(go.Scattergeo(
-                lon=[v["lon"], nlon], lat=[v["lat"], nlat],
-                mode="lines", line=dict(width=1.6, dash="dot", color="#fbbf24"),
-                opacity=0.65, showlegend=False, hoverinfo="skip",
+                lon=[v["lat"] and v["lon"], nlon], lat=[v["lat"], nlat], mode="lines+markers",
+                line=dict(width=1.6, dash="dot", color="#fb923c"),
+                marker=dict(size=[0, 7], symbol=["circle", "triangle-up"], color="#fb923c"),
+                opacity=0.72, showlegend=not pred_added, name="预测去向", hoverinfo="skip",
             ))
+            pred_added = True
 
-    # 当前点按类型绘制
-    for t in type_options:
-        sub = [v for v in disp if v.get("equip_type") == t]
+    # 装备点
+    for t in ALL_TYPES:
+        sub = [v for v in disp_v if v.get("equip_type") == t]
         if not sub:
             continue
         texts = []
         for v in sub:
             model = str(v.get("model") or "")
-            short = model[:12] + "…" if len(model) > 12 else model
+            lab = short_label(model, 9)
             if v.get("count", 1) > 1:
-                short = f"{short}×{v['count']}"
-            if label_mode == "全部标注" or (label_mode == "只标注重点舰船" and t in key_types):
-                texts.append(short)
+                lab = f"{lab}×{v['count']}"
+            if label_mode == "全部装备短标" or (label_mode == "仅重点装备短标" and t in key_types):
+                texts.append(lab)
             else:
                 texts.append("")
-        hover_texts = [
-            f"<b>{v.get('model')}</b><br>类型：{v.get('equip_type')}<br>位置：{v.get('location')}<br>下一步：{v.get('next_move')}<br>目标：{v.get('target')}<br>时间：{v.get('time')}<br>来源：{v.get('source')}"
+        hover = [
+            f"<b>{v.get('model')}</b><br>类型：{v.get('equip_type')}<br>位置：{v.get('location')}<br>下一步：{v.get('next_move')}<br>目标：{v.get('target')}<br>时间：{v.get('time')}<br>来源：{v.get('source')}<br>合并：{v.get('count')} 条"
             for v in sub
         ]
         fig.add_trace(go.Scattergeo(
-            lon=[v["disp_lon"] for v in sub],
-            lat=[v["disp_lat"] for v in sub],
+            lon=[v["disp_lon"] for v in sub], lat=[v["disp_lat"] for v in sub],
             mode="markers+text" if any(texts) else "markers",
-            text=texts,
-            textposition="top center",
-            textfont=dict(size=10, color="#f8fafc", family="Arial, PingFang SC, Microsoft YaHei"),
-            hovertext=hover_texts,
-            hoverinfo="text",
-            marker=dict(
-                size=[type_sizes.get(t, 11) for _ in sub],
-                color=type_colors.get(t, "#94a3b8"),
-                line=dict(width=1.6, color="#ffffff"),
-                symbol="circle",
-            ),
+            text=texts, textposition="top center",
+            textfont=dict(size=9.5, color="#f1f5f9"),
+            hovertext=hover, hoverinfo="text",
+            marker=dict(size=[type_sizes.get(t, 11) for _ in sub], color=type_colors.get(t, "#94a3b8"), line=dict(width=1.5, color="#ffffff"), symbol="circle"),
             name=t,
         ))
 
-    # 海峡/水道标注
-    if show_choke:
+    # 高亮所选
+    if focus_v:
         fig.add_trace(go.Scattergeo(
-            lon=[c[2] for c in CHOKEPOINTS],
-            lat=[c[1] for c in CHOKEPOINTS],
+            lon=[focus_v["lon"]], lat=[focus_v["lat"]], mode="markers",
+            marker=dict(size=26, color="rgba(250,204,21,0.35)", line=dict(width=2, color="#facc15"), symbol="circle"),
+            showlegend=False, hoverinfo="skip",
+        ))
+        fig.add_trace(go.Scattergeo(
+            lon=[focus_v["lon"]], lat=[focus_v["lat"]], mode="markers",
+            marker=dict(size=13, color="#facc15", line=dict(width=1.5, color="#000000"), symbol="star"),
+            name="当前选中", hovertext=str(focus_v.get("model")), hoverinfo="text",
+        ))
+
+    # 关键海峡/水道
+    if show_geo:
+        fig.add_trace(go.Scattergeo(
+            lon=[c[2] for c in CHOKEPOINTS], lat=[c[1] for c in CHOKEPOINTS],
             mode="markers+text",
-            text=[c[0] for c in CHOKEPOINTS],
-            textposition="bottom center",
-            textfont=dict(size=9.5, color="#fbbf24", family="Arial, PingFang SC, Microsoft YaHei"),
-            marker=dict(size=6, color="#fbbf24", symbol="diamond", line=dict(width=1, color="#78350f")),
-            hovertext=[f"关键水道：{c[0]}" for c in CHOKEPOINTS],
-            hoverinfo="text",
+            text=[c[0] for c in CHOKEPOINTS], textposition=[c[3] for c in CHOKEPOINTS],
+            textfont=dict(size=8.5, color="#fde68a"),
+            marker=dict(size=6.5, color="#fbbf24", symbol="diamond", line=dict(width=1, color="#78350f")),
+            hovertext=[f"关键水道：{c[0]}" for c in CHOKEPOINTS], hoverinfo="text",
             name="关键海峡/水道",
         ))
 
-    geo_cfg = dict(
-        bgcolor="rgba(0,0,0,0)",
-        showland=True, landcolor="#1e293b",
-        showocean=True, oceancolor="#0b1324",
-        showcountries=True, countrycolor="#475569",
-        showcoastlines=True, coastlinecolor="#60a5fa",
-        showlakes=True, lakecolor="#0b1324",
-        showrivers=True, rivercolor="#1e3a8a",
-        showframe=False,
-        projection_type="natural earth",
-    )
-    view = REGION_VIEWS.get(region_choice)
-    if view:
-        geo_cfg.update(dict(lataxis_range=view["lat"], lonaxis_range=view["lon"]))
+    # 主要基地
+    if show_bases and show_geo:
+        base_sub = BASES
+        if view_name not in ("全球海域总览", "全球咽喉要道"):
+            lat_r = REGION_VIEWS[view_name]["lat"]
+            lon_r = REGION_VIEWS[view_name]["lon"]
+            base_sub = [b for b in BASES if lat_r[0] <= b[1] <= lat_r[1] and lon_r[0] <= b[2] <= lon_r[1]]
+        if base_sub:
+            fig.add_trace(go.Scattergeo(
+                lon=[b[2] for b in base_sub], lat=[b[1] for b in base_sub],
+                mode="markers+text",
+                text=[b[0] for b in base_sub], textposition=[b[3] for b in base_sub],
+                textfont=dict(size=8, color="#67e8f9"),
+                marker=dict(size=6.5, color="#22d3ee", symbol="triangle-up", line=dict(width=1, color="#0e7490")),
+                hovertext=[f"海军基地/港口：{b[0]}" for b in base_sub], hoverinfo="text",
+                name="主要海军基地/港口",
+            ))
 
+    vcfg = REGION_VIEWS[view_name]
     fig.update_layout(
-        height=600,
-        margin=dict(l=0, r=0, t=40, b=0),
-        title=dict(text="全球重点船只/装备态势图（深海蓝专业配色 · 金色菱形为关键海峡/水道）", font=dict(size=15, color="#e2e8f0")),
-        geo=geo_cfg,
-        paper_bgcolor="#0b1324",
-        plot_bgcolor="#0b1324",
+        height=630,
+        margin=dict(l=0, r=0, t=32, b=0),
+        title=dict(text=f"全球装备地理态势 · {view_name}（金色菱形=海峡水道｜青色三角=基地｜橙虚线=预测去向）", font=dict(size=14, color="#e2e8f0")),
+        geo=dict(
+            bgcolor="#07101d",
+            showland=True, landcolor="#1e293b",
+            showocean=True, oceancolor="#07101d",
+            showcountries=True, countrycolor="#475569",
+            showcoastlines=True, coastlinecolor="#60a5fa",
+            showlakes=True, lakecolor="#07101d",
+            showrivers=True, rivercolor="#1e3a8a",
+            showframe=True, framecolor="#334155",
+            showgrid=True, gridcolor="#334155", gridwidth=0.5,
+            showticklabels=True, tickfont=dict(color="#94a3b8", size=9),
+            projection_type=vcfg["proj"],
+            lataxis_range=vcfg["lat"], lonaxis_range=vcfg["lon"],
+        ),
+        paper_bgcolor="#0b1324", plot_bgcolor="#0b1324",
         font=dict(color="#e2e8f0"),
-        legend=dict(title=dict(text="图例", font=dict(color="#e2e8f0")), orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1, font=dict(color="#e2e8f0"), bgcolor="rgba(15,23,42,0.6)"),
+        legend=dict(title=dict(text="图例", font=dict(color="#e2e8f0")), orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(color="#cbd5e1", size=10), bgcolor="rgba(15,23,42,0.7)"),
         hovermode="closest",
     )
-    st.plotly_chart(fig, width="stretch", key=f"{key_prefix}_map_{safe_key(str([v.get('key') for v in disp[:6]]))}")
+    st.plotly_chart(fig, width="stretch", key=f"{key_prefix}_map_{safe_key(view_name + str([v.get('key') for v in disp_v[:6]]))}")
 
+    # 状态表
     table_rows = []
-    for v in filtered_vessels:
+    for v in filtered:
         table_rows.append({
-            "装备": v.get("model"), "类型": v.get("equip_type"),
-            "当前位置": v.get("location"), "下一步预测": v.get("next_move"),
-            "针对目标": v.get("target"), "时间": v.get("time"),
-            "来源": v.get("source"), "轨迹点数": len(v.get("history") or []),
+            "装备": v.get("model"), "类型": v.get("equip_type"), "当前位置": v.get("location"),
+            "下一步预测": v.get("next_move"), "针对目标": v.get("target"),
+            "时间": v.get("time"), "来源": v.get("source"), "轨迹点": len(v.get("history") or []),
         })
-    st.markdown("#### 📋 重点船只/装备当前状态表")
+    st.markdown("#### 📋 已定位重点船只/装备状态表")
     st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
 
-    vessel_map = {f"{v.get('model')} | {v.get('location')}": v for v in filtered_vessels}
-    sel_label = st.selectbox("🔎 选择一艘船/装备查看轨迹与详情", list(vessel_map.keys()), key=f"{key_prefix}_vessel_sel")
-    sel_v = vessel_map.get(sel_label)
-    if sel_v:
+    # 所选详情
+    if focus_v:
         with st.container(border=True):
-            st.markdown(f"### 🛳️ {sel_v.get('model')}（{sel_v.get('equip_type')}）")
-            st.markdown(f"**📍 当前位置：** {sel_v.get('location')}（{sel_v.get('lat')}, {sel_v.get('lon')}）")
-            st.markdown(f"**🧭 下一步预测：** {sel_v.get('next_move')}")
-            st.markdown(f"**🎯 针对目标：** {sel_v.get('target')}")
-            st.caption(f"最新时间：{sel_v.get('time') or '未知'} ｜ 来源：{sel_v.get('source') or '未知'} ｜ 合并情报 {sel_v.get('count')} 条")
-            if sel_v.get("analysis"):
-                st.info(f"📝 {sel_v.get('analysis')}")
+            st.markdown(f"### 🛳️ 当前定位：{focus_v.get('model')}（{focus_v.get('equip_type')}）")
+            st.markdown(f"**📍 位置：** {focus_v.get('location')}（{focus_v.get('lat')}, {focus_v.get('lon')}）")
+            st.markdown(f"**🧭 下一步预测：** {focus_v.get('next_move')}")
+            st.markdown(f"**🎯 针对目标：** {focus_v.get('target')}")
+            st.caption(f"最新时间：{focus_v.get('time') or '未知'} ｜ 来源：{focus_v.get('source') or '未知'} ｜ 合并 {focus_v.get('count')} 条")
+            if focus_v.get("analysis"):
+                st.info(f"📝 {focus_v.get('analysis')}")
+
+    # 未定位清单
+    if unlocated:
+        with st.expander(f"⚠️ 未解析出具体海域/基地坐标的装备（{len(unlocated)} 条，不在地图上乱画）"):
+            st.dataframe(pd.DataFrame([{"装备": v.get("model"), "类型": v.get("equip_type"), "位置文本": v.get("location"), "下一步": v.get("next_move")} for v in unlocated[:30]]), use_container_width=True, hide_index=True)
     return vessels
 
-# ================= 其余模块辅助 =================
+# ================= 政治/综合与AI辅助 =================
 FOREIGN_RE = re.compile(r"外交|外长|外交部|声明|峰会|会晤|制裁|反制|关税|出口管制|北约|欧盟|联合国|白宫|克里姆林宫|总统|总理|首相|防长|国防部|台海|南海|俄乌|乌克兰|中东|巴以|以色列|伊朗|朝鲜|印太|亚太|美国|俄罗斯|英国|法国|德国|日本|印度|核|警告|谴责|谈判|停火|军援|大选|议会|法案|election|sanctions|tariff|NATO|EU|UN|White House|Kremlin|Pentagon|Taiwan|Ukraine|Middle East|Iran|North Korea", re.I)
 NOISE_RE = re.compile(r"体育|娱乐|明星|彩票|天气|A股|基金净值|财报|营收|净利润|楼市|房价|综艺|电影票房", re.I)
 
@@ -564,6 +680,7 @@ def run_smart_assessment(it, extra="", force_mil=False):
         pass
     return f"### 🧠 智能研判（本地兜底）\n\n1. **核心事实**：{zh}\n2. **特征**：{ctx}\n3. **摘要与影响**：{summary or '需结合后续官方通报核实。'}\n4. **情景推演**：A基准延续；B升级/监管加码；C缓和/澄清替代。\n5. **结论与元数据**：置信度：中；紧迫度：中；时间窗口：1-4周。"
 
+# ================= 数据加载与侧边栏 =================
 @st.cache_data(ttl=300, show_spinner=False)
 def load_dashboard_data():
     news = core.fetch_all_news(200)
@@ -603,12 +720,12 @@ with st.sidebar:
         st.success("✅ 当前无到期台账")
     st.divider()
     st.header("🎛️ 筛选")
-    filter_days = st.select_slider("时间范围", options=[0,1,3,7,14,30,90], value=0, format_func=lambda x: "全部" if x == 0 else f"近{x}天")
+    filter_days = st.select_slider("时间范围", options=[0, 1, 3, 7, 14, 30, 90], value=0, format_func=lambda x: "全部" if x == 0 else f"近{x}天")
     selected_sources = st.multiselect("信源", sources_list, default=[])
-    min_rank_label = st.selectbox("最低信源等级", ["全部","主流媒体及以上","通讯社/官方","仅官方"])
-    min_rank = {"全部":0,"主流媒体及以上":2,"通讯社/官方":3,"仅官方":4}[min_rank_label]
-    sort_by = st.selectbox("排序", ["最新优先","热度优先","相关性优先"])
-    page_size = st.selectbox("每页条数", [5,10,20], index=1)
+    min_rank_label = st.selectbox("最低信源等级", ["全部", "主流媒体及以上", "通讯社/官方", "仅官方"])
+    min_rank = {"全部": 0, "主流媒体及以上": 2, "通讯社/官方": 3, "仅官方": 4}[min_rank_label]
+    sort_by = st.selectbox("排序", ["最新优先", "热度优先", "相关性优先"])
+    page_size = st.selectbox("每页条数", [5, 10, 20], index=1)
     st.checkbox("🔗 只读分享模式", key="readonly_mode")
     READONLY = bool(st.session_state.get("readonly_mode", False))
     if not READONLY and st.button("🔔 测试企业微信", width="stretch", key="btn_test_wecom"):
@@ -701,7 +818,7 @@ def render_paged(items, prefix, page_key=None, export_title="专业简报", forc
 # ================= 顶部平铺导航 =================
 st.markdown(
     '<div class="hero-title">🌍 全球政军情报指挥中心</div>'
-    '<div class="hero-sub">全模块顶部平铺导航 · 装备态势地图（船只轨迹/海峡水道/预测方向） · 日本动态 · 重点追踪（北约/伊朗/俄乌） · 检索与AI · 股票投研 · 管理审计</div>',
+    '<div class="hero-sub">全球热点新闻 · 情报大屏 · 全球情报分析 · 装备调动（专业海图：海峡/水道/基地/轨迹/预测） · 日本动态 · 重点追踪（北约/伊朗/俄乌） · 检索与AI · 股票投研 · 管理审计</div>',
     unsafe_allow_html=True,
 )
 MODULES = [
@@ -713,9 +830,9 @@ module = st.radio("模块导航", MODULES, horizontal=True, key="main_module", l
 
 if module == "🔥 全球热点新闻":
     st.subheader("🔥 全球热点新闻")
-    q = st.selectbox("热点方向", ["全球综合热点", "台海南海", "中东红海", "俄乌北约", "全球经济", "AI科技"])
+    q = st.selectbox("热点方向", ["全球综合热点", "台海南海", "中东红海", "俄乌北约", "全球经济", "AI科技"], key="hot_cat_sel")
     query_map = {
-        "全球综合热点": 'world news OR global conflict OR summit OR sanctions',
+        "全球综合热点": "world news OR global conflict OR summit OR sanctions",
         "台海南海": 'Taiwan OR "South China Sea" OR Japan OR Philippines',
         "中东红海": 'Iran OR Israel OR Gaza OR "Red Sea" OR Houthi',
         "俄乌北约": 'Ukraine OR Russia OR NATO OR Europe',
@@ -743,8 +860,8 @@ elif module == "📊 情报大屏":
         c3.metric("对外政治信号", sum(1 for x in filtered if is_foreign_signal(x)))
         c4.metric("装备调动情报", sum(1 for x in filtered if is_mil(x)))
     with st.container(border=True):
-        st.subheader("🗺️ 全球重点船只/装备态势速览")
-        mil_items = [it for it in all_data if is_mil(it)][:40]
+        st.subheader("🗺️ 全球重点船只/装备地理态势速览")
+        mil_items = [it for it in all_data if is_mil(it)][:50]
         details = [extract_mil(it) for it in mil_items]
         render_mil_map_panel(details, key_prefix="dash")
 
@@ -776,8 +893,8 @@ elif module == "🛳️ 装备与调动":
     if active:
         details = [extract_mil(it) for it in active[:60]]
         render_mil_map_panel(details, key_prefix="mil")
-        st.markdown("#### 📋 装备情报明细卡片")
-        for d in details[:15]:
+        st.markdown("#### 📋 装备情报明细卡片（紧凑显示）")
+        for d in details[:12]:
             raw_it, url = d["raw"], str(d["raw"].get("url") or "")
             k = safe_key(f"mil|{item_uid(raw_it)}")
             ak = f"assess_mil_{k}"
@@ -821,7 +938,7 @@ elif module == "🎯 重点追踪":
     targets = [
         ("🇺🇸 美国总统/白宫", '"US President" OR "Donald Trump" OR "White House"', False),
         ("🇷🇺 普京/俄罗斯", '"Vladimir Putin" OR Kremlin', False),
-        ("🛡️ 北约动态", '"NATO" OR "North Atlantic Treaty" OR "NATO summit" OR Stoltenberg OR Rutte', False),
+        ("🛡️ 北约动态", '"NATO" OR "North Atlantic Treaty" OR "NATO summit" OR Stoltenberg OR Rutte OR "Article 5"', False),
         ("🇮🇷 伊朗动态", 'Iran OR Tehran OR Khamenei OR IRGC OR "Iran nuclear" OR "Iran sanctions" OR 伊朗', False),
         ("🇺🇦 俄乌动态", 'Ukraine OR Russia OR Zelensky OR Putin OR "Russia-Ukraine" OR Donbas OR Crimea OR 俄乌', False),
         ("🇪🇺 欧盟动态", '(EU OR "European Union") AND (policy OR summit OR regulation)', False),
@@ -874,7 +991,7 @@ elif module == "🏷️ 实体档案":
     q = st.text_input("实体名称", key="entity_query")
     if q.strip():
         ql = q.lower()
-        matched = [it for it in all_data if ql in str(it.get("title","")).lower() or ql in str(it.get("title_zh","")).lower()]
+        matched = [it for it in all_data if ql in str(it.get("title", "")).lower() or ql in str(it.get("title_zh", "")).lower()]
         if matched:
             render_paged(matched, "entity", export_title=f"{q} 实体档案")
         else:
@@ -936,12 +1053,9 @@ elif module == "📒 判断台账":
             lid = str(r.get("id") or f"idx{idx}")
             row_map[lid] = r
             compact_list.append({
-                "序号": idx,
-                "到期标记": "🔴 已到期" if is_row_due(r) else "正常",
-                "标题": str(r.get("title") or "无标题")[:45],
-                "状态": str(r.get("status") or "待验证"),
-                "置信度": str(r.get("confidence") or ""),
-                "窗口": str(r.get("time_window") or ""),
+                "序号": idx, "到期标记": "🔴 已到期" if is_row_due(r) else "正常",
+                "标题": str(r.get("title") or "无标题")[:45], "状态": str(r.get("status") or "待验证"),
+                "置信度": str(r.get("confidence") or ""), "窗口": str(r.get("time_window") or ""),
             })
         st.dataframe(pd.DataFrame(compact_list), use_container_width=True, hide_index=True)
         options_ids = list(row_map.keys())
