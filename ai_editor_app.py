@@ -12,7 +12,7 @@ try:
 except Exception:
     pass
 
-# ================= 登录 =================
+# ================= 登录必须在重型模块导入前 =================
 if "logged_in" not in st.session_state: st.session_state.logged_in = False
 if "login_fails" not in st.session_state: st.session_state.login_fails = 0
 if "lock_until" not in st.session_state: st.session_state.lock_until = 0
@@ -48,7 +48,7 @@ if not st.session_state.logged_in:
                     st.error("❌ 密码错误。")
     st.stop()
 
-# ================= 重型模块 =================
+# ================= 登录后才导入重型模块 =================
 import requests
 import plotly.express as px
 import plotly.graph_objects as go
@@ -79,8 +79,8 @@ for k, v in {
 READONLY = bool(st.session_state.get("readonly_mode", False))
 
 st.markdown("""<style>
-.hero-title{font-size:1.8rem;font-weight:800;color:#1E3A8A;margin-bottom:2px}
-.hero-sub{color:#64748b;margin:0 0 10px;font-size:.9rem}
+.hero-title{font-size:1.9rem;font-weight:800;color:#1E3A8A;margin-bottom:2px}
+.hero-sub{color:#64748b;margin:0 0 10px;font-size:.92rem}
 .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:.74rem;font-weight:600;margin-right:5px;margin-top:4px;border:1px solid transparent}
 .badge-high{background:#fee2e2;color:#991b1b;border-color:#fca5a5}
 .badge-mid{background:#fef3c7;color:#92400e;border-color:#fcd34d}
@@ -89,9 +89,9 @@ st.markdown("""<style>
 .hint-box{background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;padding:8px 10px;border-radius:8px;font-size:.9em;margin-top:6px}
 .sig-ai-box{background:#eff6ff;border-left:4px solid #2563eb;padding:8px 10px;border-radius:6px;font-size:.9rem;color:#1e3a8a;margin-top:6px}
 .stock-box{background:#f0fdf4;border-left:4px solid #16a34a;padding:10px 12px;border-radius:6px;font-size:.9rem;color:#14532d;margin-top:6px}
-.mil-card-title{font-size:1.02rem;font-weight:700;color:#0f172a;margin-bottom:4px}
+.mil-card-title{font-size:1.05rem;font-weight:700;color:#0f172a;margin-bottom:4px}
 .mil-card-line{font-size:.9rem;color:#334155;margin:3px 0}
-.mil-card-sub{font-size:.85rem;color:#475569;margin-top:4px}
+.mil-card-sub{font-size:.86rem;color:#475569;margin-top:4px}
 </style>""", unsafe_allow_html=True)
 
 MAX_DAILY_LLM = 150
@@ -207,7 +207,7 @@ MODEL_ITEMS = [
     (r"E-3|预警机", "E-3预警机"), (r"歼-?20|J-?20", "歼-20隐身战机"), (r"歼-?16|J-?16", "歼-16战机"),
     (r"歼-?35|J-?35", "歼-35舰载隐身战机"), (r"轰-?6K|轰-?6N|H-?6", "轰-6K/N轰炸机"), (r"运-?20|Y-?20", "运-20运输机"),
     (r"苏-?57|Su-?57", "苏-57战机"), (r"苏-?35|Su-?35", "苏-35战机"), (r"苏-?34|Su-?34", "苏-34战斗轰炸机"),
-    (r"图-?95|Tu-?95", "图-95战略轰炸机"), (r"图-?160|Tu-160", "图-160战略轰炸机"), (r"战斧|Tomahawk", "战斧巡航导弹"),
+    (r"图-?95|Tu-?95", "图-95战略轰炸机"), (r"图-?160|Tu-?160", "图-160战略轰炸机"), (r"战斧|Tomahawk", "战斧巡航导弹"),
     (r"标准-?6|SM-?6", "标准-6防空/反舰导弹"), (r"爱国者|PAC-?3", "爱国者PAC-3防空系统"), (r"萨德|THAAD", "萨德反导系统"),
     (r"堤丰|Typhon", "堤丰中程导弹系统"), (r"海马斯|HIMARS", "海马斯火箭炮/导弹系统"), (r"ATACMS", "ATACMS陆军战术导弹"),
     (r"东风-?21D?|DF-?21", "东风-21D反舰弹道导弹"), (r"东风-?26|DF-?26", "东风-26中远程弹道导弹"),
@@ -631,6 +631,7 @@ except Exception as e:
 
 sources_list = sorted({str(x.get("source", "")) for x in all_data if x.get("source")})[:30] if all_data else []
 
+# ================= 侧边栏（只保留监控和筛选，导航不放侧边栏） =================
 with st.sidebar:
     st.header("📊 系统监控")
     st.caption(f"库内：{len(all_data)} 条 | AI调用：{st.session_state.llm_calls}/{MAX_DAILY_LLM}")
@@ -707,8 +708,9 @@ def render_card(it, prefix="item", show_sim=False, force_mil=False):
         src_info = core.get_source_level(raw, src)
     except Exception:
         ents, src_info = [], {"css": "badge-low", "label": "未知", "media": "未知"}
+    # 关键修复：key 一定带 prefix，彻底避免同页 key 冲突
     uid = item_uid(it)
-    k = uid
+    k = safe_key(f"{prefix}|{uid}")
     ak = f"assess_{uid}"
     mil_flag = force_mil or is_mil(it)
     with st.container(border=True):
@@ -787,7 +789,7 @@ def render_paged(items, prefix, show_sim=False, page_key=None, export_title="专
         filtered = core.apply_filters(src_items, filter_days, selected_sources, min_rank, sort_by)
     except Exception:
         filtered = src_items
-    # 关键修复：渲染前去重，避免同一篇文章出现重复按钮 key
+    # 关键修复：全局去重，防止重复 key
     deduped, seen = [], set()
     for x in filtered:
         u = item_uid(x)
@@ -825,10 +827,10 @@ def render_paged(items, prefix, show_sim=False, page_key=None, export_title="专
     for i, it in enumerate(filtered[start:start + page_size]):
         render_card(it, f"{prefix}_{start + i}", show_sim=show_sim, force_mil=force_mil)
 
-# ================= 主界面：恢复简洁一级大类 + 二级标签 =================
+# ================= 主界面：最初明朗的“一级大类 + 二级功能标签” =================
 st.markdown(
     '<div class="hero-title">🌍 全球政军情报指挥中心</div>'
-    '<div class="hero-sub">态势总览 · 情报研判（全球情报分析/日本/重点）· 装备调动 · 全球股票投研 · 检索与AI · 管理审计</div>',
+    '<div class="hero-sub">态势总览 · 情报研判（全球情报分析/日本/重点）· 装备调动 · 检索与AI · 全球股票投研 · 管理审计</div>',
     unsafe_allow_html=True,
 )
 
@@ -836,56 +838,54 @@ CATEGORIES = [
     "📊 态势总览",
     "📄 情报研判",
     "🛳️ 装备调动",
-    "💹 全球股票投研",
     "🔍 检索与AI",
+    "💹 全球股票投研",
     "⚙️ 管理审计",
 ]
 category = st.radio("一级分类", CATEGORIES, horizontal=True, key="main_category", label_visibility="collapsed")
 
 if category == "📊 态势总览":
-    tab_dash, = st.tabs(["📊 情报大屏"])
-    with tab_dash:
-        with st.container(border=True):
-            st.subheader("📈 全球情报分析大屏")
-            try:
-                filtered = core.apply_filters(all_data, filter_days, selected_sources, min_rank, sort_by)
-            except Exception:
-                filtered = all_data
-            if filtered:
-                c1, c2, c3, c4, c5 = st.columns(5)
-                c1.metric("筛选情报数", len(filtered))
-                c2.metric("总库情报数", len(all_data))
-                c3.metric("涉及信源", len({str(x.get("source", "")) for x in filtered if x.get("source")}))
-                c4.metric("对外政治信号", sum(1 for x in filtered if is_foreign_signal(x)))
-                c5.metric("装备调动情报", sum(1 for x in filtered if is_mil(x)))
-                dates = [safe_time(it).date() for it in filtered if safe_time(it)]
-                if dates:
-                    tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
-                    st.plotly_chart(px.area(tdf, x="date", y="数量", title="情报趋势变化"), width="stretch")
-            else:
-                st.info("暂无符合筛选条件的数据。")
-        with st.container(border=True):
-            st.subheader("🗺️ 全球航母/舰艇/导弹/战机位置与下一步预测地图")
-            mil_items = [it for it in all_data if is_mil(it)][:30]
-            if not mil_items:
-                st.info("暂无装备调动情报。")
-            else:
-                details = [extract_mil(it) for it in mil_items]
-                e1, e2, e3, e4 = st.columns(4)
-                e1.metric("装备调动情报", len(mil_items))
-                e2.metric("航母/舰艇", sum(1 for d in details if d["equip_type"] in ["航母", "驱逐舰", "舰艇"]))
-                e3.metric("导弹/战机", sum(1 for d in details if d["equip_type"] in ["导弹", "战机"]))
-                e4.metric("下一步预测", sum(1 for d in details if d["next_move"] and "待智能研判" not in d["next_move"]))
-                map_rows = [d for d in details if d.get("lat") is not None and d.get("lon") is not None]
-                if map_rows:
-                    df_map = pd.DataFrame(map_rows)
-                    fig = px.scatter_geo(df_map, lat="lat", lon="lon", text="model", hover_name="title", hover_data={"equip_type": True, "location": True, "next_move": True, "target": True, "lat": False, "lon": False}, color="equip_type", projection="natural earth")
-                    fig.update_traces(marker=dict(size=13, line=dict(width=1.2, color="#ffffff")), textposition="top center")
-                    fig.update_layout(height=500, margin=dict(l=0, r=0, t=30, b=0), title="全球具体装备型号与当前位置分布")
-                    st.plotly_chart(fig, width="stretch", key=f"dash_mil_map_{safe_key(str([d['model'] for d in map_rows[:5]]))}")
-                st.markdown("#### 🎯 下一步动向预测与针对目标研判")
-                for d in details[:10]:
-                    st.markdown(f"- **{d['equip_type']} | {d['model']}**（{d['location']}）：下一步 **{d['next_move']}**；目标：{d['target']}")
+    with st.container(border=True):
+        st.subheader("📈 全球情报分析大屏")
+        try:
+            filtered = core.apply_filters(all_data, filter_days, selected_sources, min_rank, sort_by)
+        except Exception:
+            filtered = all_data
+        if filtered:
+            c1, c2, c3, c4, c5 = st.columns(5)
+            c1.metric("筛选情报数", len(filtered))
+            c2.metric("总库情报数", len(all_data))
+            c3.metric("涉及信源", len({str(x.get("source", "")) for x in filtered if x.get("source")}))
+            c4.metric("对外政治信号", sum(1 for x in filtered if is_foreign_signal(x)))
+            c5.metric("装备调动情报", sum(1 for x in filtered if is_mil(x)))
+            dates = [safe_time(it).date() for it in filtered if safe_time(it)]
+            if dates:
+                tdf = pd.DataFrame({"date": dates}).groupby("date").size().reset_index(name="数量").sort_values("date")
+                st.plotly_chart(px.area(tdf, x="date", y="数量", title="情报趋势变化"), width="stretch")
+        else:
+            st.info("暂无符合筛选条件的数据。")
+    with st.container(border=True):
+        st.subheader("🗺️ 全球航母/舰艇/导弹/战机位置与下一步预测地图")
+        mil_items = [it for it in all_data if is_mil(it)][:30]
+        if not mil_items:
+            st.info("暂无装备调动情报。")
+        else:
+            details = [extract_mil(it) for it in mil_items]
+            e1, e2, e3, e4 = st.columns(4)
+            e1.metric("装备调动情报", len(mil_items))
+            e2.metric("航母/舰艇", sum(1 for d in details if d["equip_type"] in ["航母", "驱逐舰", "舰艇"]))
+            e3.metric("导弹/战机", sum(1 for d in details if d["equip_type"] in ["导弹", "战机"]))
+            e4.metric("下一步预测", sum(1 for d in details if d["next_move"] and "待智能研判" not in d["next_move"]))
+            map_rows = [d for d in details if d.get("lat") is not None and d.get("lon") is not None]
+            if map_rows:
+                df_map = pd.DataFrame(map_rows)
+                fig = px.scatter_geo(df_map, lat="lat", lon="lon", text="model", hover_name="title", hover_data={"equip_type": True, "location": True, "next_move": True, "target": True, "lat": False, "lon": False}, color="equip_type", projection="natural earth")
+                fig.update_traces(marker=dict(size=13, line=dict(width=1.2, color="#ffffff")), textposition="top center")
+                fig.update_layout(height=500, margin=dict(l=0, r=0, t=30, b=0), title="全球具体装备型号与当前位置分布")
+                st.plotly_chart(fig, width="stretch", key=f"dash_mil_map_{safe_key(str([d['model'] for d in map_rows[:5]]))}")
+            st.markdown("#### 🎯 下一步动向预测与针对目标研判")
+            for d in details[:10]:
+                st.markdown(f"- **{d['equip_type']} | {d['model']}**（{d['location']}）：下一步 **{d['next_move']}**；目标：{d['target']}")
 
 elif category == "📄 情报研判":
     sub = st.radio("二级功能", ["📈 全球情报分析", "🇯🇵 日本全动态", "🎯 重点追踪"], horizontal=True, key="intel_sub", label_visibility="collapsed")
@@ -1126,72 +1126,6 @@ elif category == "🛳️ 装备调动":
     else:
         st.info("暂无装备调动情报。")
 
-elif category == "💹 全球股票投研":
-    st.subheader("💹 全球股票投研")
-    stock_items = [
-        it for it in all_data
-        if re.search(r"股票|股市|美股|A股|港股|欧股|日股|标普|纳斯达克|道指|美联储|降息|加息|财报|关税|market|stocks|S&P|Nasdaq|Fed", str(it.get("title", "")) + " " + str(it.get("title_zh", "")), re.I)
-    ][:25]
-    if st.button("🔄 抓取全球股票资讯", type="primary", width="stretch", key="btn_fetch_stock_news"):
-        try:
-            q_stock = 'global stocks OR "S&P 500" OR Nasdaq OR "Federal Reserve" OR "interest rate" OR tariffs OR earnings'
-            st.session_state["stock_news_fetched"] = core.fetch_google_rss(q_stock, False, 12) or core.fetch_google_rss(q_stock, True, 12)
-        except Exception as e:
-            st.error(f"抓取失败：{e}")
-    active_stock_items = st.session_state.get("stock_news_fetched") or stock_items
-    with st.container(border=True):
-        selected_keys = st.multiselect("选择标的", list(STOCK_SYMBOLS.keys()), default=["标普500 (^GSPC)", "纳斯达克 (^IXIC)", "上证指数 (000001.SS)", "英伟达 (NVDA)", "特斯拉 (TSLA)"], key="stock_chart_symbols")
-        period = st.selectbox("时间区间", ["1mo", "3mo", "6mo", "1y", "2y"], index=2, key="stock_chart_period")
-        technical_summary = ""
-        if selected_keys:
-            rows_table, chart_frames, real_texts = [], [], []
-            for key in selected_keys:
-                df, src, is_real = fetch_stock_history(key, period)
-                m = compute_stock_metrics(df)
-                if not m:
-                    continue
-                d = m["df"].copy()
-                d["标的"] = key
-                chart_frames.append(d)
-                rows_table.append({"标的": key, "数据源": src, "最新价": round(m["latest"], 2), "日涨跌%": round(m["day_pct"], 2), "区间涨跌%": round(m["period_pct"], 2), "MA5": round(m["ma5"], 2), "MA20": round(m["ma20"], 2), "RSI14": round(m["rsi"], 1), "MACD": m["macd_state"], "信号": m["signal"], "真实数据": is_real})
-                if is_real:
-                    real_texts.append(f"{key}：最新 {m['latest']:.2f}，日涨跌 {m['day_pct']:.2f}%，区间 {m['period_pct']:.2f}%，MA5 {m['ma5']:.2f}/MA20 {m['ma20']:.2f}/MA60 {m['ma60']:.2f}，{m['ma_trend']}；RSI14 {m['rsi']:.1f}({m['rsi_state']})；MACD {m['macd_state']}；信号 {m['signal']}。")
-            if rows_table:
-                metrics_df = pd.DataFrame(rows_table)
-                st.dataframe(metrics_df, width="stretch", hide_index=True)
-                technical_summary = "\n".join(real_texts)
-                if not any(r["真实数据"] for r in rows_table):
-                    st.error("⚠️ 当前全部为模拟兜底行情，禁止用于正式投研结论。")
-                if len(chart_frames) == 1:
-                    d = chart_frames[0]
-                    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.58, 0.18, 0.24], subplot_titles=(f"{selected_keys[0]} K线+均线", "成交量", "RSI(14)"))
-                    fig.add_trace(go.Candlestick(x=d["date"], open=d["open"], high=d["high"], low=d["low"], close=d["close"], name="K线"), row=1, col=1)
-                    for ma_col, color in [("MA5", "#f59e0b"), ("MA20", "#2563eb"), ("MA60", "#7c3aed")]:
-                        fig.add_trace(go.Scatter(x=d["date"], y=d[ma_col], mode="lines", name=ma_col, line=dict(width=1.2, color=color)), row=1, col=1)
-                    fig.add_trace(go.Bar(x=d["date"], y=d["volume"], name="成交量"), row=2, col=1)
-                    fig.add_trace(go.Scatter(x=d["date"], y=d["RSI14"], mode="lines", name="RSI14"), row=3, col=1)
-                    fig.update_layout(height=720, margin=dict(l=0, r=0, t=40, b=0), xaxis_rangeslider_visible=False)
-                    st.plotly_chart(fig, width="stretch", key=f"stock_kline_{safe_key(selected_keys[0] + period)}")
-                else:
-                    fig = go.Figure()
-                    for d in chart_frames:
-                        base = float(d["close"].iloc[0]) or 1.0
-                        fig.add_trace(go.Scatter(x=d["date"], y=(d["close"] / base - 1) * 100, mode="lines", name=d["标的"].iloc[0]))
-                    fig.update_layout(height=520, margin=dict(l=0, r=0, t=40, b=0), title="多标的归一化收益对比")
-                    st.plotly_chart(fig, width="stretch", key=f"stock_compare_{safe_key('|'.join(sorted(selected_keys)) + period)}")
-    with st.container(border=True):
-        st.markdown("### 🧠 机构级 AI 全球股票投研报告")
-        if st.button("🧠 生成/更新专业全球股票投研报告", type="primary", width="stretch", key="btn_gen_global_stock_advice") and consume_llm():
-            if not technical_summary.strip():
-                st.session_state["global_stock_advice"] = "⚠️ 当前没有真实行情数据，已拒绝生成正式投研报告。"
-            else:
-                with st.spinner("正在生成..."):
-                    st.session_state["global_stock_advice"] = run_global_stock_analysis(active_stock_items, technical_summary)
-        advice = st.session_state.get("global_stock_advice")
-        if advice:
-            st.markdown(advice)
-            render_conf(advice)
-
 elif category == "🔍 检索与AI":
     sub = st.radio("二级功能", ["🌐 实时检索", "🛰️ AI 语义检索", "🏷️ 实体档案", "💬 AI 参谋"], horizontal=True, key="search_sub", label_visibility="collapsed")
     if sub == "🌐 实时检索":
@@ -1262,6 +1196,72 @@ elif category == "🔍 检索与AI":
                     answer = f"AI 参谋暂时不可用：{e}"
                 st.markdown(answer)
             st.session_state.messages.append({"role": "assistant", "content": answer})
+
+elif category == "💹 全球股票投研":
+    st.subheader("💹 全球股票投研")
+    stock_items = [
+        it for it in all_data
+        if re.search(r"股票|股市|美股|A股|港股|欧股|日股|标普|纳斯达克|道指|美联储|降息|加息|财报|关税|market|stocks|S&P|Nasdaq|Fed", str(it.get("title", "")) + " " + str(it.get("title_zh", "")), re.I)
+    ][:25]
+    if st.button("🔄 抓取全球股票资讯", type="primary", width="stretch", key="btn_fetch_stock_news"):
+        try:
+            q_stock = 'global stocks OR "S&P 500" OR Nasdaq OR "Federal Reserve" OR "interest rate" OR tariffs OR earnings'
+            st.session_state["stock_news_fetched"] = core.fetch_google_rss(q_stock, False, 12) or core.fetch_google_rss(q_stock, True, 12)
+        except Exception as e:
+            st.error(f"抓取失败：{e}")
+    active_stock_items = st.session_state.get("stock_news_fetched") or stock_items
+    with st.container(border=True):
+        selected_keys = st.multiselect("选择标的", list(STOCK_SYMBOLS.keys()), default=["标普500 (^GSPC)", "纳斯达克 (^IXIC)", "上证指数 (000001.SS)", "英伟达 (NVDA)", "特斯拉 (TSLA)"], key="stock_chart_symbols")
+        period = st.selectbox("时间区间", ["1mo", "3mo", "6mo", "1y", "2y"], index=2, key="stock_chart_period")
+        technical_summary = ""
+        if selected_keys:
+            rows_table, chart_frames, real_texts = [], [], []
+            for key in selected_keys:
+                df, src, is_real = fetch_stock_history(key, period)
+                m = compute_stock_metrics(df)
+                if not m:
+                    continue
+                d = m["df"].copy()
+                d["标的"] = key
+                chart_frames.append(d)
+                rows_table.append({"标的": key, "数据源": src, "最新价": round(m["latest"], 2), "日涨跌%": round(m["day_pct"], 2), "区间涨跌%": round(m["period_pct"], 2), "MA5": round(m["ma5"], 2), "MA20": round(m["ma20"], 2), "RSI14": round(m["rsi"], 1), "MACD": m["macd_state"], "信号": m["signal"], "真实数据": is_real})
+                if is_real:
+                    real_texts.append(f"{key}：最新 {m['latest']:.2f}，日涨跌 {m['day_pct']:.2f}%，区间 {m['period_pct']:.2f}%，MA5 {m['ma5']:.2f}/MA20 {m['ma20']:.2f}/MA60 {m['ma60']:.2f}，{m['ma_trend']}；RSI14 {m['rsi']:.1f}({m['rsi_state']})；MACD {m['macd_state']}；信号 {m['signal']}。")
+            if rows_table:
+                metrics_df = pd.DataFrame(rows_table)
+                st.dataframe(metrics_df, width="stretch", hide_index=True)
+                technical_summary = "\n".join(real_texts)
+                if not any(r["真实数据"] for r in rows_table):
+                    st.error("⚠️ 当前全部为模拟兜底行情，禁止用于正式投研结论。")
+                if len(chart_frames) == 1:
+                    d = chart_frames[0]
+                    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.58, 0.18, 0.24], subplot_titles=(f"{selected_keys[0]} K线+均线", "成交量", "RSI(14)"))
+                    fig.add_trace(go.Candlestick(x=d["date"], open=d["open"], high=d["high"], low=d["low"], close=d["close"], name="K线"), row=1, col=1)
+                    for ma_col, color in [("MA5", "#f59e0b"), ("MA20", "#2563eb"), ("MA60", "#7c3aed")]:
+                        fig.add_trace(go.Scatter(x=d["date"], y=d[ma_col], mode="lines", name=ma_col, line=dict(width=1.2, color=color)), row=1, col=1)
+                    fig.add_trace(go.Bar(x=d["date"], y=d["volume"], name="成交量"), row=2, col=1)
+                    fig.add_trace(go.Scatter(x=d["date"], y=d["RSI14"], mode="lines", name="RSI14"), row=3, col=1)
+                    fig.update_layout(height=720, margin=dict(l=0, r=0, t=40, b=0), xaxis_rangeslider_visible=False)
+                    st.plotly_chart(fig, width="stretch", key=f"stock_kline_{safe_key(selected_keys[0] + period)}")
+                else:
+                    fig = go.Figure()
+                    for d in chart_frames:
+                        base = float(d["close"].iloc[0]) or 1.0
+                        fig.add_trace(go.Scatter(x=d["date"], y=(d["close"] / base - 1) * 100, mode="lines", name=d["标的"].iloc[0]))
+                    fig.update_layout(height=520, margin=dict(l=0, r=0, t=40, b=0), title="多标的归一化收益对比")
+                    st.plotly_chart(fig, width="stretch", key=f"stock_compare_{safe_key('|'.join(sorted(selected_keys)) + period)}")
+    with st.container(border=True):
+        st.markdown("### 🧠 机构级 AI 全球股票投研报告")
+        if st.button("🧠 生成/更新专业全球股票投研报告", type="primary", width="stretch", key="btn_gen_global_stock_advice") and consume_llm():
+            if not technical_summary.strip():
+                st.session_state["global_stock_advice"] = "⚠️ 当前没有真实行情数据，已拒绝生成正式投研报告。"
+            else:
+                with st.spinner("正在生成..."):
+                    st.session_state["global_stock_advice"] = run_global_stock_analysis(active_stock_items, technical_summary)
+        advice = st.session_state.get("global_stock_advice")
+        if advice:
+            st.markdown(advice)
+            render_conf(advice)
 
 elif category == "⚙️ 管理审计":
     sub = st.radio("二级功能", ["📒 判断台账", "📮 订阅管理", "📈 推送审计"], horizontal=True, key="admin_sub", label_visibility="collapsed")
